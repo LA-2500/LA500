@@ -1,6 +1,6 @@
 # Open500 LA OS v3.4
 
-Operating system for the **Akai MPC500**: Akai OS 1.31 with 13 tools built in, made on the [Open500](https://github.com/M45K/open500) platform. The tools start by themselves at every power-on; there are no WAV files to load. Replaced pages keep the original MPC500 page one entry away (ENTER DEFAULT). Flashing the factory OS removes LA OS completely; the bootloader is never modified.
+Operating system for the **Akai MPC500**: Standalone OS (Akai OS 1.31 modified with 13 tools built in), made on the [Open500](https://github.com/M45K/open500) platform. The tools start by themselves at every power-on; there are no WAV files to load. Replaced pages keep the original MPC500 page one entry away (ENTER DEFAULT). Flashing the factory OS removes LA OS completely; the bootloader is never modified.
 
 ## Download
 
