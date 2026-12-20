@@ -65,6 +65,7 @@ class Lay:
         self.HSUM  = lambda j: X + 0x280 + 4*j                     # = HBASE(j) - 0x40
         self.HBASE = lambda j: X + 0x2C0 + 4*j                     # base (pagina) | numero di pagine; 0 = vuota
         self.SLW = X + 0x380                                       # v3.2: slider wrapper (SLW_WORDS), survives HUB reloads
+        self.BOOTED = R + 0x28                                    # STANDALONE: 1 = the built-in add-ons were installed since power-on
         self.LDR_SHOW = R + 0x24                                  # loader flash: fire rimasti del suo "LOADED <nome>" (v10)
 # Allocazione a PAGINE. v2: codice a [p, p+ceil(len/4K)) e scratch a p+7 (come nella costruzione, +SLOT_CODE_MAX), gli altri
 # add-on nei buchi in mezzo -> chi usava memoria fra codice e scratch senza dichiararla scriveva sopra un altro add-on
@@ -159,12 +160,31 @@ def _slw_words():
     return [struct.unpack_from('<I', b, i)[0] for i in range(0, len(b), 4)]
 SLW_WORDS = _slw_words()
 
+# STANDALONE (2026-12-19, OPEN500_STANDALONE=1, see firmware/build_standalone.py): the HUB and the add-ons live in flash after
+# the Akai OS, as a list of blocks laid out like sample blocks (+0 size, +4 name, PCM at +0x100; size 0 = end) at ROM_LIST.
+# sync walks that list first, then the sample list (other add-ons can still be LOADed; a WAV with the name of a built-in
+# one is ignored). Nothing is installed before the OS shows its Main page; no splash, no "LOADED" for the built-in ones.
+STANDALONE = os.environ.get('OPEN500_STANDALONE') == '1'
+ROM_LIST, FLASH_P2 = 0xA007DAAC, 0xA0000000
+
 def body(m):
     a = m.a; L = Lay(m.a.base - EXEC)   # tutto relativo alla base di costruzione (rilocato dal loader)
     def pages_of(src, dst):                                                 # dst = ceil(src / 4K). Clobbera r3
         a.mov_rm_rn(src, dst); m.imm32((1 << PAGE_SH) - 1, 3); a.add_rr(3, dst); a.shlr8(dst); a.shlr2(dst); a.shlr2(dst)
     m.init_scratch(SCRATCH_LEN)
     done = m.newlabel('done')
+    if STANDALONE:
+        # R + 0x28 is cleared by the loader at every power-on and survives SHIFT+ERASE: 0 = first start, wait for Main
+        gon = m.newlabel('gon'); m.imm32(L.BOOTED, 1); a.movl_ld(1, 0); a.tst_rr(0, 0); a.bf_lbl(gon)
+        m.imm32(EVQ + 0x68, 1); a.movl_ld(1, 0); m.imm32(SL_MAINPG, 2); a.cmpeq(2, 0); a.bt_lbl(gon)
+        m.imm32(done, 2); a.jmp(2); a.nop()
+        a.deflabel(gon); m.pool_jump()
+        # power-on (BOOTED = 0): nothing left in RAM is trusted. After a quick off/on the markers could survive with other
+        # words stale or faded: SPL_ON <> 0 skipped BOOTED = 1 below -> the tools ran on the Main page only (looked like
+        # the plain Akai OS; HW, user 2026-12-19: one failed start). Both markers to 0 = those areas are cleared below.
+        gob = m.newlabel('gob'); m.imm32(L.BOOTED, 1); a.movl_ld(1, 0); a.tst_rr(0, 0); a.bf_lbl(gob)
+        m.imm32(L.BB_MAGIC, 1); a.movl_st(0, 1); m.imm32(L.HMAGIC, 1); a.movl_st(0, 1)
+        a.deflabel(gob); m.pool_jump()
     # --- HUB appena (ri)partito (scratch azzerata: LASTEND = 0): scatola nera ---
     nfr = m.newlabel('nfr'); nbb = m.newlabel('nbb'); nbb2 = m.newlabel('nbb2')
     m.imm32(L.LASTEND, 1); a.movl_ld(1, 0); a.tst_rr(0, 0); m.bf_far(nfr)
@@ -180,7 +200,7 @@ def body(m):
     a.deflabel(nbb); m.imm32(L.BB, 1); m.imm32(BB_LEN // 4, 2); a.mov_imm(0, 0)              # prima volta: tutta a 0
     bbz = m.newlabel('bbz'); a.deflabel(bbz); a.movl_st(0, 1); a.add_imm(4, 1); a.dt(2); a.bf_lbl(bbz)
     m.imm32(L.BB_MAGIC, 1); m.imm32(BB_MAGIC_V, 0); a.movl_st(0, 1)
-    m.imm32(L.SPL_ON, 1); a.mov_imm(1, 0); a.movl_st(0, 1)                                 # primo avvio: scritta
+    m.imm32(L.SPL_ON, 1); a.mov_imm(0 if STANDALONE else 1, 0); a.movl_st(0, 1)            # primo avvio: scritta
     m.imm32(FRAMES, 2); a.movl_ld(2, 0); m.imm32(L.SPL_T0, 1); a.movl_st(0, 1)
     m.imm32(L.SPL_F, 1); a.mov_imm(0, 0); a.movl_st(0, 1); m.imm32(L.SPL_POS, 1); a.mov_imm(-1, 0); a.movl_st(0, 1)
     a.deflabel(nbb2)
@@ -195,6 +215,8 @@ def body(m):
     m.imm32(L.WOFF, 1); a.movl_st(0, 1); m.imm32(L.WSUM, 1); a.movl_st(0, 1)
     m.imm32(L.BB_GEN, 1); a.movl_ld(1, 0); a.add_imm(1, 0); a.movl_st(0, 1)
     m.imm32(L.SPL_ON, 1); a.movl_ld(1, 0); a.tst_rr(0, 0); a.bf_lbl(nfr)                 # con la scritta niente messaggio
+    if STANDALONE:                                                                        # power-on: silent
+        m.imm32(L.BOOTED, 1); a.movl_ld(1, 0); a.mov_imm(1, 2); a.movl_st(2, 1); a.tst_rr(0, 0); a.bt_lbl(nfr)
     m.imm32(L.MSGKIND, 1); a.mov_imm(6, 0); a.movl_st(0, 1); m.imm32(L.SHOW, 1); m.imm32(256, 0); a.movl_st(0, 1)   # "HUB v3 LOADED"
     a.deflabel(nfr); m.pool_jump()
     # --- lista sample cambiata (o primo fire dopo il caricamento) -> sync ---
@@ -298,11 +320,30 @@ def body(m):
     # ================= sync: percorre la lista sample, installa i nuovi, scarica gli spariti, ricostruisce OTHER =====
     a.deflabel('sync'); a.stsl_pr()
     m.imm32(L.FOUND, 1); a.mov_imm(0, 0); a.movl_st(0, 1)
-    m.imm32(MGR, 1); a.movl_ld(1, 11)                                      # r11 = blocco corrente
+    if STANDALONE: m.imm32(ROM_LIST, 11)                                   # r11 = blocco corrente: flash, poi lista sample
+    else: m.imm32(MGR, 1); a.movl_ld(1, 11)
     sl = m.newlabel('sl'); sn = m.newlabel('sn'); se = m.newlabel('se'); a.deflabel(sl)
+    if STANDALONE:
+        srm = m.newlabel('srm'); sck = m.newlabel('sck')
+        m.imm32(FLASH_P2, 3); a.cmphs(3, 11); a.bf_lbl(srm)                 # sample RAM (0x88..-0x97..)
+        a.movl_ld(11, 12); a.cmppl(12); a.bt_lbl(sck)
+        m.imm32(MGR, 1); a.movl_ld(1, 11)                                  # end of the flash list -> sample list
+        a.deflabel(srm)
     m.imm32(MGR, 1); a.movl_ld_disp(1, 4, 3); a.cmphs(3, 11); m.bt_far(se)  # r11 >= limite -> fine
     a.movl_ld(11, 12); a.cmppl(12); m.bf_far(se)                           # size <= 0 -> fine
+    if STANDALONE: a.deflabel(sck); m.pool_jump()
     a.mov_rm_rn(11, 2); m.imm32(PCM_OFF, 0); a.add_rr(0, 2); m.imm32('chkmagic', 1); a.jsr(1); a.nop(); m.bf_far(sn)
+    if STANDALONE:
+        # an add-on WAV in the sample list with the name of a built-in one (older LA set in a project): ignored
+        sbl = m.newlabel('sbl'); sbn = m.newlabel('sbn'); sbo = m.newlabel('sbo')
+        m.imm32(FLASH_P2, 3); a.cmphs(3, 11); m.bt_far(sbo)
+        m.imm32(H_NAME, 5); a.mov_rm_rn(11, 1); a.add_rr(5, 1); a.movl_ld(1, 6); a.movl_ld_disp(1, 4, 7)
+        m.imm32(ROM_LIST, 4)
+        a.deflabel(sbl); a.movl_ld(4, 3); a.cmppl(3); a.bf_lbl(sbo)
+        a.mov_rm_rn(4, 1); a.add_rr(5, 1); a.add_rr(3, 4)
+        a.movl_ld(1, 0); a.cmpeq(6, 0); a.bf_lbl(sbl); a.movl_ld_disp(1, 4, 0); a.cmpeq(7, 0); a.bf_lbl(sbl)
+        m.imm32(sn, 2); a.jmp(2); a.nop()
+        a.deflabel(sbo); m.pool_jump()
     m.imm32('identify', 2); a.jsr(2); a.nop(); a.cmppz(0); fnd = m.newlabel('fnd'); a.bt_lbl(fnd)
     m.imm32('install', 2); a.jsr(2); a.nop(); a.bra_lbl(sn); a.nop()
     a.deflabel(fnd); m.imm32('setfound', 3); a.jsr(3); a.nop()
@@ -454,6 +495,8 @@ def body(m):
     pages_of(12, 12); a.add_imm(1, 12); a.or_rr(13, 12); a.movl_st(12, 5)
     m.pool_jump()
     a.mov_rm_rn(8, 0); m.imm32('setfound', 3); a.jsr(3); a.nop()
+    if STANDALONE:                                                          # built-in: no "LOADED <name>"
+        bim = m.newlabel('bim'); m.imm32(FLASH_P2, 3); a.cmphs(3, 11); a.bf_lbl(bim); a.ldsl_pr(); a.rts(); a.nop(); a.deflabel(bim)
     m.imm32(L.MSGKIND, 1); a.mov_imm(0, 0); a.movl_st(0, 1); m.imm32(L.SHOWSLOT, 1); a.movl_st(8, 1)
     a.deflabel('inst_msg'); m.imm32(L.SHOW, 1); m.imm32(256, 0); a.movl_st(0, 1)
     a.ldsl_pr(); a.rts(); a.nop(); m.pool_jump()
@@ -707,7 +750,7 @@ def body(m):
     a.deflabel(k3); m.pool_jump(); a.mov_imm(3, 2); a.cmpeq(2, 0); k4 = m.newlabel('k4'); a.bf_lbl(k4)
     m.lcd_str("LOW MEM: ADDONS!"); a.bra_lbl('sm_end'); a.nop()
     a.deflabel(k4); m.pool_jump(); a.mov_imm(6, 2); a.cmpeq(2, 0); k6 = m.newlabel('k6'); a.bf_lbl(k6)
-    m.lcd_str("HUB v3 LOADED   "); a.bra_lbl('sm_end'); a.nop()
+    m.lcd_str("LA OS RELOADED  " if STANDALONE else "HUB v3 LOADED   "); a.bra_lbl('sm_end'); a.nop()
     a.deflabel(k6); m.pool_jump(); a.mov_imm(4, 2); a.cmpeq(2, 0); k5 = m.newlabel('k5')
     a.bf_lbl(k5); m.lcd_str("MEM ERR "); m.imm32(L.BB_ERRN, 8); a.bra_lbl('sm_nm'); a.nop()
     a.deflabel(k5); m.lcd_str("CRASH:"); m.imm32(L.BB_CRASH, 8)

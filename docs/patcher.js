@@ -43,7 +43,9 @@
       return { ok: false, error: 'This is not the original OS 1.31 (version ' + src[patch.os_header + 8] + '.' + src[patch.os_header + 9] +
         ', CRC32 ' + base.toString(16) + '). Open500 only supports the unmodified Akai OS 1.31.' };
 
-    var out = new Uint8Array(src);
+    // standalone OS: 'append' (hex) goes after the original image
+    var extra = hexToBytes(patch.append || ''), out = new Uint8Array(src.length + extra.length);
+    out.set(src); out.set(extra, src.length);
     for (var i = 0; i < patch.patches.length; i++) {
       var p = patch.patches[i], orig = hexToBytes(p.orig), data = hexToBytes(p.data);
       for (var j = 0; j < orig.length; j++)

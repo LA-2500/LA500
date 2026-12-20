@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 # never commit Akai firmware
 *.bin
+# our own code (Print FX effects), needed to build the OS
+!/firmware/fxrom/fxrom.bin
 *.zip
 /*.WAV
 /sdk/*.WAV

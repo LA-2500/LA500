@@ -165,6 +165,7 @@ class Page:
         page = b.alloc(0x38)
         b.w32(page+0x14, 0xF0000000); b.w32(page+0x1C, VT_PAGE); b.w32(page+0x28, 2); b.w32(page+0x2C, ROOT_PAGE); b.w32(page+0x30, handler)
         children = []; values = {}; first = None; msgw = msgt = 0; dlabels = {}
+        strings = {}                                # choice field id -> address of its texts
         for it in self.items:
             if it[0] == 'selector':
                 sm = b.alloc(0x18); nf = b.alloc(0x28)
@@ -215,14 +216,14 @@ class Page:
                 # sul campo quando ha il focus (il widget VALORE non lo fa con un modello enum: HW v9, cursore rimasto sul sample)
                 b.w32(o+4, page); b.w16(o+0x10, rect(x, y, w)); b.w32(o+0x14, 0xD0000000); b.w32(o+0x1C, VT_COMPOSITE); b.w32(o+0x24, mo)
                 b.w16(o+0x30, rect(x, y, w)); b.buf[o - b.base + 0x35] = len(opts) - 1
-                children.append(o); values[fid] = o; first = first or o
+                children.append(o); values[fid] = o; first = first or o; strings[fid] = strs
         if self.has_msg:
             msgt = b.alloc(20); msgw = b.alloc(0x28)
             b.w32(msgw+4, page); b.w16(msgw+0x10, rect(0, 0, 16)); b.w32(msgw+0x14, 0x10000000); b.w32(msgw+0x1C, VT_LABEL); b.w32(msgw+0x24, msgt)
             children.append(msgw)
         b.w32(page+0xC, children[0])
         for a_, n_ in zip(children, children[1:]): b.w32(a_+8, n_)
-        return dict(page=page, first=first, msgw=msgw, msgt=msgt, values=values, sel=children[0] if self.has_sel else 0, dlabels=dlabels)
+        return dict(page=page, first=first, msgw=msgw, msgt=msgt, values=values, sel=children[0] if self.has_sel else 0, dlabels=dlabels, strs=strings)
     def _emit_page(self, m):
         """asm della pagina (dentro il body dell'add-on, con il prefisso di label della pagina attivo)"""
         a = m.a; A = self.addr
@@ -400,7 +401,8 @@ class PageAddon(Page, Addon):
         for k, p in enumerate(pages):
             d = 0xDEAD0000 + (k << 12)
             p.addr = dict(page=d + 1, first=d + 2, msgw=d + 3, msgt=d + 4, sel=d + 5, values={it[1]: d + 0x10 + it[1] for it in p.items if it[0] in ('value', 'choice')},
-                          dlabels={it[1]: d + 0x100 + it[1] for it in p.items if it[0] == 'dlabel'})
+                          dlabels={it[1]: d + 0x100 + it[1] for it in p.items if it[0] == 'dlabel'},
+                          strs={it[1]: d + 0x180 + it[1] for it in p.items if it[0] == 'choice'})
         if getattr(self, 'lean_pools', False) and getattr(self, '_pj_keep', None) is None:
             self._asm(base); self._pj_keep = self.plan_pools(self.a, self._pj_sites)     # prova completa -> pool da tenere
         code = self._asm(base); code_len = (len(code) + 3) & ~3; hs = [self.a.labels[p.ns + 'handler'] for p in pages]

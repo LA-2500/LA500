@@ -324,6 +324,21 @@ def dl_model(dry, preset, time_idx, fb_idx, mix_idx, fpb):
         out.append(x + e)
     return out
 
+# ---- The MPC 2500 LA OS's effects (2026-12-19, LA OS v3.4 only): ASR-10, Juno chorus, vinyl, isolator, phaser, drum EQs ----
+# C code that runs in place from the OS file in flash (firmware/fxrom): no tool memory. TYPE 3.. = its effects; one page
+# (pgA) shows them all: the engine writes the texts and keeps the values. The PRINTFX.WAV build does not have them.
+FXROM = os.environ.get('OPEN500_STANDALONE') == '1'
+FX_OFF, FX_NAMES = 0xB8000, []                              # file offset (firmware/build_standalone.py puts it there)
+if FXROM:
+    FXB = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'firmware', 'fxrom', 'fxrom.bin'), 'rb').read()
+    FX_P1 = 0x80000000 + FX_OFF; FX_ENTRY = FX_P1 + 0x10
+    assert FXB[:4] == b'LXF4'
+    FX_N, FX_STRUCT, FX_MEM, FX_UI, FX_NT, FX_NW, FX_VW, FX_TW = struct.unpack_from('<8i', FXB, struct.unpack_from('<I', FXB, 4)[0] - FX_P1)
+    FX_NAMES = [FXB[o:o + FX_TW].decode() for o in (struct.unpack_from('<I', FXB, struct.unpack_from('<I', FXB, 8)[0] - FX_P1)[0] - FX_P1 + k * FX_STRUCT for k in range(FX_N))]
+    assert FX_MEM % 4 == 0 and all(IDX[n] == IDX['P'] + k for k, n in enumerate(LOOPV))     # (struct fxjob = LOOPV)
+    (FXOP_PAGE, FXOP_TAIL, FXOP_RENDER) = range(3)
+    CHUNK_FX = 256
+
 # ================================================== the pages ==================================================
 # PRINT FX (first page: the HUB, MODE -> OTHER and Pad FX open it): the effect list
 pg = PageAddon("reverb1", open_press=None)            # HUB name unchanged: PRINTFX.WAV replaces REVERB.WAV
@@ -332,7 +347,7 @@ pg.far_fire = True
 pg.far_hend = True
 pg.lean_pools = True
 (X_REV, X_EQ, X_DLY) = range(3)
-TYPE = pg.choice("", 0, 0, ["REVERB", "EQ    ", "DELAY "], default=X_REV)
+TYPE = pg.choice("", 0, 0, ["REVERB", "EQ    ", "DELAY "] + FX_NAMES, default=X_REV)
 pg.label("DO IT = SELECT", 0, 1)
 # REVERB
 pgR = pg.add_page("rv")
@@ -379,6 +394,16 @@ pgD.label("FB", 6, 1)
 DFB = pgD.choice("", 8, 1, IX.PCT5, default=(DL_PDEF[0] >> 8) & 0xFF, share=True)
 DTIME = pgD.choice("", 11, 1, IX.TIMES, default=DL_PDEF[0] & 0xFF)
 pgD.message()
+# the flash engine's effects: "ASR-10 HALL  A05" / "Decay        42"
+PGS = [pgR, pgE, pgP, pgD]
+if FXROM:
+    pgA = pg.add_page("fx"); PGS.append(pgA)
+    pgA.msg_fires = 0x600
+    FXTL = pgA.dlabel(0, 0, FX_TW)
+    APADL = pgA.dlabel(11, 0, 5)
+    FXNI = pgA.choice("", 0, 1, [" " * FX_NW] * FX_NT, default=FX_NT // 2)
+    FXVI = pgA.choice("", 11, 1, [" " * FX_VW] * FX_NT, default=FX_NT // 2)
+    pgA.message()
 PCURSOR = [BAND, LOWF, MIDF, HIGHF, LOWG, MIDG, HIGHG, QF]                 # widget order
 PVIS = {LOWF: [B_LOW], MIDF: [B_MID], HIGHF: [B_HIGH], LOWG: [B_LOW], MIDG: [B_MID], HIGHG: [B_HIGH], QF: [B_MID]}
 EQFIELDS = (LOWF, LOWG, MIDF, MIDG, QF, HIGHF, HIGHG)                     # eq_idx order (preset table)
@@ -403,6 +428,9 @@ MSGB = pg.alloc_buf(20)                                   # message text (px_msg
 DLB = pg.alloc_buf(64)                                    # delay kernel: states + coefficients, tempo message
 (D_PH, D_DW, D_LP, D_HP, D_DT, D_FB, D_MIX, D_CLP, D_CHP, D_MODD, D_MODINC, D_LEFT, D_MSG) = range(0, 52, 4)
 DLASTP = pg.alloc_slot()
+if FXROM:
+    FXU = pg.alloc_buf(FX_UI)                             # struct fxui (fxrom.c)
+    FXU_SEL, FXU_TITLE, FXU_NIDX, FXU_NTAB, FXU_VIDX, FXU_VTAB, FXU_GEN, FXU_STEREO = range(0, 32, 4)
 MSTR = {s: '__m%d' % i for i, s in enumerate(["NO SAMPLE", "MEMORY FULL", "HIT A PAD FIRST"])}
 ST_IDLE, ST_JOB, ST_PREV = 0, 1, 2
 PH_START, PH_CLRD, PH_MIX, PH_RINIT, PH_CLRR, PH_REND, PH_PREV, PH_FIN = range(8)
@@ -451,6 +479,9 @@ pg.on_inactive(lambda m: call(m, 'rv_tick'))
 def list_doit(m):
     a = m.a; rv = m.newlabel('rv'); dn = m.newlabel('dn'); eq_ = m.newlabel('eq')
     rdb(m, TYPE, 0); a.tst_rr(0, 0); m.bt_far(rv)
+    if FXROM:
+        old = m.newlabel('old'); a.mov_imm(X_DLY, 1); a.cmpgt(1, 0); m.bf_far(old); go(m, pgA.addr['page']); jmpl(m, dn)
+        a.deflabel(old)
     a.mov_imm(X_DLY, 1); a.cmpeq(1, 0); m.bf_far(eq_); go(m, pgD.addr['page']); jmpl(m, dn)
     a.deflabel(eq_); go(m, pgE.addr['page']); jmpl(m, dn)
     a.deflabel(rv); go(m, pgR.addr['page'])
@@ -466,6 +497,9 @@ pgR.on_fire(lambda m: page_fire(0, pgR.addr['dlabels'][PADL], 'rv_pdef')(m))
 pgE.on_fire(lambda m: page_fire(1, pgE.addr['dlabels'][EPADL], 'eq_pdef')(m))
 pgP.on_fire(lambda m: page_fire(1, pgP.addr['dlabels'][PPADL], 'eqp_vis')(m))
 pgD.on_fire(lambda m: page_fire(X_DLY, pgD.addr['dlabels'][DPADL], 'dl_pdef')(m))
+def fxa_fire(m):
+    rdb(m, TYPE, 4); m.imm32(pgA.addr['dlabels'][APADL], 5); gcall(m, 'px_pg'); gcall(m, 'fx_page')
+if FXROM: pgA.on_fire(fxa_fire)
 def ev_pad(m, hret0, hret1):
     a = m.a; nz = m.newlabel('nz')
     gcall(m, 'px_pad'); a.tst_rr(0, 0); a.bf_lbl(nz); jmpl(m, hret0)
@@ -481,11 +515,12 @@ def cancel_to(parent, drop):
         go(m, parent.addr['page']); jmpl(m, hret1)
         m.pool_jump()
     return fn
-for p_ in (pgR, pgE, pgP, pgD): p_.on_event(0x38, ev_pad)
+for p_ in PGS: p_.on_event(0x38, ev_pad)
 pgR.cancel_fn = cancel_to(pg, True); pgE.cancel_fn = cancel_to(pg, True); pgP.cancel_fn = cancel_to(pgE, False)
 pgD.cancel_fn = cancel_to(pg, True)
 pgR.on_doit(lambda m: gcall(m, 'px_doit'))
 pgD.on_doit(lambda m: gcall(m, 'px_doit'))
+if FXROM: pgA.cancel_fn = cancel_to(pg, True); pgA.on_doit(lambda m: gcall(m, 'px_doit'))
 pgP.on_doit(lambda m: gcall(m, 'px_doit'))
 def eq_doit(m):
     """DO IT on "PARAMS >" opens EQ PARAMS; elsewhere render / keep"""
@@ -551,6 +586,25 @@ def subs(m):
     redraw(m)
     a.deflabel(dpx); a.rts(); a.nop()
     m.pool_jump()
+    if FXROM:
+        # ---- fx_call (r4 = what): the flash engine; r5 = its page struct, r6 = the loop variables, r7 = NOUT. r0-r7 ----
+        a.deflabel('fx_call'); a.stsl_pr()
+        m.imm32(FXU, 5); ld(m, EFX, 0); a.add_imm(-(X_DLY + 1), 0); a.movl_st(0, 5)
+        m.imm32(VA('P'), 6); ld(m, NOUT, 7)
+        m.imm32(FX_ENTRY, 0); a.jsr(0); a.nop()
+        a.ldsl_pr(); a.rts(); a.nop()
+        m.pool_jump()
+        # ---- fx_page: the effect's values and their texts (every fire of its page) ----
+        a.deflabel('fx_page'); a.stsl_pr()
+        m.imm32(FXU, 5)
+        fs_ = pgA.addr['strs']
+        for v_, o_ in ((pgA.addr['dlabels'][FXTL], FXU_TITLE), (FXNI, FXU_NIDX), (fs_[fidp(pgA, FXNI)], FXU_NTAB),
+                       (FXVI, FXU_VIDX), (fs_[fidp(pgA, FXVI)], FXU_VTAB)):
+            m.imm32(v_, 0); a.movl_st_disp(0, o_, 5)
+        a.mov_imm(FXOP_PAGE, 4); call(m, 'fx_call')
+        a.tst_rr(0, 0); fnr = m.newlabel('fnr'); a.bt_lbl(fnr); redraw(m); a.deflabel(fnr)
+        a.ldsl_pr(); a.rts(); a.nop()
+        m.pool_jump()
     # ---- eqp_vis: EQ PARAMS: "Q" label text; the fields of the band shown, the cursor skips the others ----
     a.deflabel('eqp_vis')
     m.imm32(pgP.addr['dlabels'][QLBL], 1); a.mov_imm(ord('Q'), 0); a.movb_st(0, 1)
@@ -564,7 +618,7 @@ def subs(m):
     a.deflabel('px_msg')
     m.imm32(EVQ + 0x68, 1); a.movl_ld(1, 7)
     go = m.newlabel('go')
-    for p_ in (pgR, pgE, pgP, pgD):
+    for p_ in PGS:
         nx = m.newlabel('mn'); m.imm32(p_.addr['page'], 1); a.cmpeq(1, 7); m.bf_far(nx)
         m.imm32(p_.addr['msgt'], 12); m.imm32(p_.addr['msgw'], 13); m.imm32(p_.SHOWMSG, 6); m.imm32(p_.msg_fires, 3)
         jmpl(m, go)
@@ -616,6 +670,10 @@ def subs(m):
     rdb(m, PRESET, 9); ld(m, MIX, 0); a.shll8(0); a.or_rr(0, 9); rdb(m, STER, 0); a.shll16(0); a.or_rr(0, 9)
     a.rts(); a.nop()
     a.deflabel(eqs); eqs2 = m.newlabel('eqs2')
+    if FXROM:                                                                   # the flash engine: its change counter
+        nfx = m.newlabel('nfx'); a.mov_imm(X_DLY, 1); a.cmpgt(1, 0); a.bf_lbl(nfx)
+        m.imm32(0x20000000, 9); ld(m, FXU + FXU_GEN, 0); a.or_rr(0, 9); a.rts(); a.nop()
+        a.deflabel(nfx)
     a.mov_imm(X_DLY, 1); a.cmpeq(1, 0); m.bf_far(eqs2)                          # DELAY: preset, time, fb, mix
     m.imm32(0x40000000, 9)
     for f_, sh in ((DTIME, 0), (DFB, 8), (DMIX, 16), (DPRE, 24)):
@@ -680,6 +738,8 @@ def subs(m):
     a.deflabel('rv_tick'); a.stsl_pr()
     tx = m.newlabel('tx'); tj = m.newlabel('tj')
     rdb(m, STER, 0); ld(m, EFX, 2); a.tst_rr(2, 2); os_ = m.newlabel('os'); a.bt_lbl(os_); a.mov_imm(0, 0); a.deflabel(os_)
+    if FXROM:
+        os2 = m.newlabel('os'); a.mov_imm(X_DLY, 1); a.cmpgt(1, 2); a.bf_lbl(os2); ld(m, FXU + FXU_STEREO, 0); a.deflabel(os2)
     st(m, 0, OST)                                                            # the EQ result is mono
     ld(m, ST, 0); a.tst_rr(0, 0); m.bt_far(tx)
     ld(m, PHASE, 0); a.mov_imm(PH_RINIT, 1); a.cmphs(1, 0); m.bf_far(tj)       # dry mix not ready yet
@@ -747,6 +807,10 @@ def subs(m):
     # NMAX = NIN + longest tail (EQ: none); block = header + PCM L,R (NMAX each) + dry (NIN) + ring (EQ: none)
     ld(m, EFX, 2); m.imm32(TMAX + GUARD, 3); m.imm32(2 * RING, 5); a.tst_rr(2, 2); rk = m.newlabel('rk'); a.bt_lbl(rk)
     m.imm32(DL_TAILMAX + GUARD, 3); a.mov_imm(X_DLY, 0); a.cmpeq(0, 2); a.bt_lbl(rk)      # DELAY: ring + its tail
+    if FXROM:
+        rk2 = m.newlabel('rk2'); a.cmpgt(0, 2); a.bf_lbl(rk2)
+        a.mov_imm(FXOP_TAIL, 4); call(m, 'fx_call'); m.imm32(GUARD, 3); a.add_rr(0, 3); m.imm32(FX_MEM, 5); jmpl(m, rk)
+        a.deflabel(rk2)
     m.imm32(GUARD, 3); a.mov_imm(0, 5); a.deflabel(rk)
     st(m, 5, RSZ); ld(m, NIN, 0); a.add_rr(3, 0); st(m, 0, NMAX)
     ld(m, LSRC[0], 8); m.imm32(MGR, 1); a.movl_ld_disp(1, 8, 0); st(m, 0, PREVCUR)
@@ -809,17 +873,13 @@ def subs(m):
     a.deflabel(nt_)
     ndt = m.newlabel('ndt'); ld(m, EFX, 2); a.mov_imm(X_DLY, 1); a.cmpeq(1, 2); m.bf_far(ndt)
     call(m, 'dl_time')                                                       # DELAY: r0 = its tail
-    a.deflabel(ndt); ld(m, NIN, 1); a.add_rr(1, 0)
+    a.deflabel(ndt)
+    if FXROM:
+        nft = m.newlabel('nft'); ld(m, EFX, 2); a.mov_imm(X_DLY, 1); a.cmpgt(1, 2); a.bf_lbl(nft)
+        a.mov_imm(FXOP_TAIL, 4); call(m, 'fx_call'); a.deflabel(nft)
+    ld(m, NIN, 1); a.add_rr(1, 0)
     st(m, 0, NOUT)
-    ld(m, DST, 9); a.movl_st_disp(0, 0x18, 9); a.add_imm(-1, 0); a.movl_st_disp(0, 0x24, 9)
-    a.mov_imm(0, 0); a.movl_st_disp(0, 0x20, 9); a.movl_st_disp(0, 0x28, 9)
-    ld(m, OST, 2); a.tst_rr(2, 2); mo2 = m.newlabel('mo2'); hd = m.newlabel('hd')
-    a.bt_lbl(mo2)
-    ld(m, NOUT, 0); m.imm32(GUARD, 1); a.add_rr(1, 0); a.movl_st_disp(0, 0x1C, 9); a.mov_imm(2, 3); m.imm32(176400, 5); a.mov_imm(4, 6); a.bra_lbl(hd); a.nop()
-    a.deflabel(mo2); a.mov_imm(0, 0); a.movl_st_disp(0, 0x1C, 9); a.mov_imm(1, 3); m.imm32(88200, 5); a.mov_imm(2, 6)
-    a.deflabel(hd)
-    m.imm32(0x92, 1); a.add_rr(9, 1); a.movw_st(3, 1); m.imm32(0x98, 1); a.add_rr(9, 1); a.movl_st(5, 1)
-    m.imm32(0x9C, 1); a.add_rr(9, 1); a.movw_st(6, 1)
+    call(m, 'rv_hdr')
     a.mov_imm(0, 0); call(m, 'rv_vinit')
     ld(m, NOUT, 0); a.shll(0); ld(m, RSZ, 1); a.add_rr(1, 0); st(m, 0, TOTU); sti(m, 0, DONEU)
     sti(m, 0, POS); call(m, 'px_next'); a.movl_pool(jx, 2); a.jmp(2); a.nop()
@@ -827,20 +887,29 @@ def subs(m):
 
     # == CLRR: ring = 0 ==
     a.deflabel(labs[PH_CLRR])
-    m.imm32(RING, 2); ld(m, POS, 3); a.sub(3, 2); m.imm32(CHUNK_CLR, 0); a.cmphi(0, 2); c3 = m.newlabel('c3'); a.bf_lbl(c3); a.mov_rm_rn(0, 2); a.deflabel(c3)
+    ld(m, RSZ, 2); a.shlr(2); ld(m, POS, 3); a.sub(3, 2); m.imm32(CHUNK_CLR, 0); a.cmphi(0, 2); c3 = m.newlabel('c3'); a.bf_lbl(c3); a.mov_rm_rn(0, 2); a.deflabel(c3)
     kst(m, 2, M_N); vld(m, 'ring', 4); a.mov_rm_rn(3, 0); a.shll(0); a.add_rr(0, 4); kst(m, 4, M_DST)
     a.add_rr(2, 3); st(m, 3, POS); ld(m, DONEU, 0); a.add_rr(2, 0); st(m, 0, DONEU)
     cached_call(m, 'rv_kclr')
-    m.imm32(RING, 0); ld(m, POS, 3); a.cmpeq(0, 3); m.bf_far(jx)
+    ld(m, RSZ, 0); a.shlr(0); ld(m, POS, 3); a.cmpeq(0, 3); m.bf_far(jx)
     sti(m, 0, POS); sti(m, PH_REND, PHASE); a.movl_pool(jx, 2); a.jmp(2); a.nop()
     m.pool_jump()
 
     # == REND: a chunk of the effect (pass 0 peak / pass 1 write) ==
     a.deflabel(labs[PH_REND])
-    ld(m, EFX, 1); m.imm32(CHUNK_REV, 0); a.tst_rr(1, 1); ck = m.newlabel('ck'); a.bt_lbl(ck); m.imm32(CHUNK_EQ, 0); a.deflabel(ck)
+    ld(m, EFX, 1); m.imm32(CHUNK_REV, 0); a.tst_rr(1, 1); ck = m.newlabel('ck'); a.bt_lbl(ck); m.imm32(CHUNK_EQ, 0)
+    if FXROM: a.mov_imm(X_DLY, 2); a.cmpgt(2, 1); a.bf_lbl(ck); m.imm32(CHUNK_FX, 0)
+    a.deflabel(ck)
     ld(m, NOUT, 2); ld(m, POS, 3); a.sub(3, 2); a.cmphi(0, 2); c4 = m.newlabel('c4'); a.bf_lbl(c4); a.mov_rm_rn(0, 2); a.deflabel(c4)
     vst(m, 2, 'n'); a.add_rr(2, 3); st(m, 3, POS); ld(m, DONEU, 0); a.add_rr(2, 0); st(m, 0, DONEU)
     ld(m, EFX, 0); a.tst_rr(0, 0); kr, ke = m.newlabel('kr'), m.newlabel('ke'); m.bt_far(kr)
+    if FXROM:
+        kf = m.newlabel('kf'); a.mov_imm(X_DLY, 1); a.cmpgt(1, 0); m.bf_far(kf)
+        a.mov_imm(FXOP_RENDER, 4); call(m, 'fx_call'); a.tst_rr(0, 0); m.bt_far(jx)            # r0 = the end: the length
+        st(m, 0, NOUT); st(m, 0, POS); call(m, 'rv_hdr')
+        vld(m, 'pass', 0); a.tst_rr(0, 0); m.bf_far(ke)
+        ld(m, DONEU, 0); ld(m, RSZ, 1); a.shlr(1); a.add_rr(1, 0); ld(m, NOUT, 1); a.add_rr(1, 0); st(m, 0, TOTU); jmpl(m, ke)
+        a.deflabel(kf)
     kq = m.newlabel('kq'); a.mov_imm(X_DLY, 1); a.cmpeq(1, 0); m.bf_far(kq)
     cached_call(m, 'dl_kern'); jmpl(m, ke)
     a.deflabel(kq); cached_call(m, 'eq_kern'); jmpl(m, ke)
@@ -885,6 +954,19 @@ def subs(m):
     a.deflabel(dz); a.movb_st(0, 12); a.add_imm(1, 12); a.add_imm(1, 2); a.dt(4); a.bf_lbl(dc)
     a.mov_imm(0, 0); a.movb_st(0, 12); call(m, 'px_msg')
     a.deflabel(jx); a.ldsl_pr(); a.rts(); a.nop()
+    m.pool_jump()
+    # ---- rv_hdr (r0 = NOUT): length and channels of the result into its header. r0-r6 r9 ----
+    a.deflabel('rv_hdr')
+    ld(m, DST, 9); a.movl_st_disp(0, 0x18, 9); a.add_imm(-1, 0); a.movl_st_disp(0, 0x24, 9)
+    a.mov_imm(0, 0); a.movl_st_disp(0, 0x20, 9); a.movl_st_disp(0, 0x28, 9)
+    ld(m, OST, 2); a.tst_rr(2, 2); mo2 = m.newlabel('mo2'); hd = m.newlabel('hd')
+    a.bt_lbl(mo2)
+    ld(m, NOUT, 0); m.imm32(GUARD, 1); a.add_rr(1, 0); a.movl_st_disp(0, 0x1C, 9); a.mov_imm(2, 3); m.imm32(176400, 5); a.mov_imm(4, 6); a.bra_lbl(hd); a.nop()
+    a.deflabel(mo2); a.mov_imm(0, 0); a.movl_st_disp(0, 0x1C, 9); a.mov_imm(1, 3); m.imm32(88200, 5); a.mov_imm(2, 6)
+    a.deflabel(hd)
+    m.imm32(0x92, 1); a.add_rr(9, 1); a.movw_st(3, 1); m.imm32(0x98, 1); a.add_rr(9, 1); a.movl_st(5, 1)
+    m.imm32(0x9C, 1); a.add_rr(9, 1); a.movw_st(6, 1)
+    a.rts(); a.nop()
     m.pool_jump()
     # ---- px_next: after RINIT / pass 0: REVERB clears its ring first, the EQ renders at once. r0 r1 r2 ----
     a.deflabel('px_next')                                                    # (DELAY: its line is the ring, cleared)
@@ -1354,8 +1436,11 @@ def emit_kverb(m):
 
 # =====================================================================================================================
 if __name__ == '__main__':
-    out = os.path.join(os.path.dirname(__file__), '..', '..', 'PRINTFX.WAV'); pg.build_wav(out)
+    out = os.environ.get('PRINTFX_OUT') or os.path.join(os.path.dirname(__file__), '..', '..', 'PRINTFX.WAV'); pg.build_wav(out)
     span = pg.a.labels['__cend'] - pg.a.labels['__cstart']
     assert span <= CACHE_SPAN, "kernels %d B > CACHE_SPAN" % span
     print("  kernels %d B (cache span %d)" % (span, CACHE_SPAN))
-    exec(open(os.path.join(os.path.dirname(__file__), 'printfx_test.py')).read())
+    tests = open(os.path.join(os.path.dirname(__file__), 'printfx_test.py')).read()
+    if sys.argv[1:2] == ['engine']:              # "engine [numbers]" (OPEN500_STANDALONE=1): only the flash engine's effects
+        tests = tests[:tests.index('# ---- layer tuning')] + open(os.path.join(os.path.dirname(__file__), 'printfx_engine_test.py')).read()
+    exec(tests)

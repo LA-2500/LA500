@@ -10,6 +10,7 @@ class OSTest(PageTest):
     def __init__(self, pg, wav, before_hub=None):
         self.pg = pg
         self.h = h = Harness(FIRMWARE); h.fill_scratch(); self.e = e = h.emu
+        if FXROM: e.map_flash(e.flash.ljust(FX_OFF, b'\0') + FXB)         # the effects engine in the flash
         fw = open(FIRMWARE, 'rb').read(); OSB = 0x8849495C
         keep = [(HOOKS[h.hook][1], 4), (ENABLE_DOIT, 10), (ENABLE_CANCEL, 10)]
         saved = [(ad, [e.rd(ad + i, 2) for i in range(0, n, 2)]) for ad, n in keep]

@@ -37,6 +37,7 @@ class SH:
         buf,off=self._region(addr)
         if buf is not None:
             v=int.from_bytes(buf[off:off+size],'little'); return v
+        if self.flash is not None and 0x80000000<=addr<0x80000000+len(self.flash): addr+=0x20000000   # flash vista da P1 (cache)
         if self.flash is not None and self.flash_base<=addr<self.flash_base+len(self.flash):
             o=addr-self.flash_base; return int.from_bytes(self.flash[o:o+size],'little')
         return 0
@@ -77,13 +78,13 @@ class SH:
             if d4==0x1: S(n, s16(self.rd(r[m],2))); return            # mov.w @rm,rn
             if d4==0x2: S(n, self.rd(r[m],4)); return                 # mov.l @rm,rn
             if d4==0x3: S(n, r[m]); return                            # mov rm,rn
-            if d4==0x4: S(n, s8(self.rd(r[m],1))); S(m, r[m]+1); return  # mov.b @rm+,rn
-            if d4==0x5: S(n, s16(self.rd(r[m],2))); S(m, r[m]+2); return # mov.w @rm+,rn
-            if d4==0x6: S(n, self.rd(r[m],4)); S(m, r[m]+4); return    # mov.l @rm+,rn
+            if d4==0x4: v=s8(self.rd(r[m],1)); S(m, r[m]+1); S(n, v); return  # mov.b @rm+,rn
+            if d4==0x5: v=s16(self.rd(r[m],2)); S(m, r[m]+2); S(n, v); return # mov.w @rm+,rn
+            if d4==0x6: v=self.rd(r[m],4); S(m, r[m]+4); S(n, v); return    # mov.l @rm+,rn
             if d4==0x7: S(n, ~r[m]); return                           # not
             if d4==0x8: v=r[m]; S(n, ((v&0xff)<<8)|((v>>8)&0xff)|(v&0xffff0000)); return  # swap.b
             if d4==0x9: v=r[m]; S(n, ((v&0xffff)<<16)|((v>>16)&0xffff)); return           # swap.w
-            if d4==0xa: t=r[m]+self.t; S(n, -(t)&0xffffffff) if False else S(n,(0-r[m]-self.t)); self.t=1 if (0-r[m]-self.t)<0 else 0; return  # negc(approx)
+            if d4==0xa: v=0-r[m]-self.t; S(n,v); self.t=1 if v<0 else 0; return  # negc (2026-12-19: anche con m==n)
             if d4==0xb: S(n, (0-r[m])); return                        # neg
             if d4==0xc: S(n, r[m]&0xff); return                       # extu.b
             if d4==0xd: S(n, r[m]&0xffff); return                     # extu.w
@@ -93,9 +94,9 @@ class SH:
             if d4==0x0: self.wr(r[n], r[m], 1); return                # mov.b rm,@rn
             if d4==0x1: self.wr(r[n], r[m], 2); return                # mov.w rm,@rn
             if d4==0x2: self.wr(r[n], r[m], 4); return                # mov.l rm,@rn
-            if d4==0x4: S(n, r[n]-1); self.wr(r[n], r[m], 1); return  # mov.b rm,@-rn
-            if d4==0x5: S(n, r[n]-2); self.wr(r[n], r[m], 2); return  # mov.w rm,@-rn
-            if d4==0x6: S(n, r[n]-4); self.wr(r[n], r[m], 4); return  # mov.l rm,@-rn
+            if d4==0x4: v=r[m]; S(n, r[n]-1); self.wr(r[n], v, 1); return  # mov.b rm,@-rn
+            if d4==0x5: v=r[m]; S(n, r[n]-2); self.wr(r[n], v, 2); return  # mov.w rm,@-rn
+            if d4==0x6: v=r[m]; S(n, r[n]-4); self.wr(r[n], v, 4); return  # mov.l rm,@-rn
             if d4==0x7: self.q=(r[n]>>31)&1; self.mflag=(r[m]>>31)&1; self.t=self.q^self.mflag; return  # div0s
             if d4==0x8: self.t=1 if (r[n]&r[m])==0 else 0; return     # tst
             if d4==0x9: S(n, r[n]&r[m]); return                       # and
@@ -132,6 +133,8 @@ class SH:
             if d4==0xc: S(n, r[n]+r[m]); return                       # add
             if d4==0x8: S(n, r[n]-r[m]); return                       # sub
             if d4==0xe: t=r[n]+r[m]+self.t; self.t=1 if t>0xffffffff else 0; S(n,t); return  # addc
+            if d4==0xf or d4==0xb:                                     # addv / subv
+                t=s32(r[n])+s32(r[m]) if d4==0xf else s32(r[n])-s32(r[m]); self.t=0 if -0x80000000<=t<=0x7fffffff else 1; S(n,t); return
             if d4==0xa: t=r[n]-r[m]-self.t; self.t=1 if t<0 else 0; S(n,t); return  # subc
             if d4==0x5: res=(r[n]&0xffffffff)*(r[m]&0xffffffff); self.macl=res&0xffffffff; self.mach=(res>>32)&0xffffffff; return  # dmulu.l
             if d4==0xd: res=s32(r[n])*s32(r[m]); self.macl=res&0xffffffff; self.mach=(res>>32)&0xffffffff; return  # dmuls.l
@@ -190,6 +193,9 @@ class SH:
             if d4==0xa and m==0x2: S(n, self.pr); return             # sts pr,rn
             if d4==0xa and m==0x0: S(n, self.mach); return           # sts mach,rn
             if d4==0xa and m==0x1: S(n, self.macl); return           # sts macl,rn
+            if d4==0xf:                                                # mac.l @rm+,@rn+ (S = 0)
+                x=s32(self.rd(r[n],4)); S(n,r[n]+4); y=s32(self.rd(r[m],4)); S(m,r[m]+4)
+                v=((self.mach<<32)|self.macl)+x*y; self.macl=v&0xffffffff; self.mach=(v>>32)&0xffffffff; return
             if d4==0x2 and m==0x0: S(n, getattr(self,'srv',0)); return   # stc sr,rn (valore di test: self.srv, default 0)
             if d4==0x2 and m==0x1: S(n, self.gbr); return            # stc gbr,rn
             if d4==0x9 and m==0x2: S(n, self.t); return              # movt rn
@@ -206,6 +212,9 @@ class SH:
                 elif (sh&0x1f)==0: S(n, 0)
                 else: S(n, (r[n]&0xffffffff)>>((~sh&0x1f)+1))
                 return
+            if d4==0xf:                                                # mac.w @rm+,@rn+ (S = 0)
+                x=s16(self.rd(r[n],2)); S(n,r[n]+2); y=s16(self.rd(r[m],2)); S(m,r[m]+2)
+                v=((self.mach<<32)|self.macl)+x*y; self.macl=v&0xffffffff; self.mach=(v>>32)&0xffffffff; return
             key=(m<<4)|d4
             def rot_l(v): return ((v<<1)|(v>>31))&0xffffffff
             def rot_r(v): return ((v>>1)|((v&1)<<31))&0xffffffff

@@ -3,17 +3,21 @@
 
 Usage: python build_patcher.py <factory mpc500.bin> <updated MPC500.bin> <older Open500 MPC500.bin>
 
-The page holds only Open500 data: the loader, written over an all-zero region of the OS, and the 4-byte hook pointer.
-The OS CRC is recomputed in the page. Re-run this after any firmware change.
+The page holds only Open500 data: the loader, written over an all-zero region of the OS, the 4-byte hook pointer and, in the standalone OS,
+the Version screen (build_standalone.py VERSION_EDITS).
+The OS CRC is recomputed in the page. The standalone OS (build_standalone.py) is longer than the
+factory file: the part after it (HUB + add-ons, Open500 code only) is appended by the page. Re-run this after any firmware change.
 """
 import hashlib, json, os, struct, sys, zlib
+from build_standalone import BIN_NAME, VERSION, VERSION_EDITS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATCHER_JS = os.path.join(HERE, '..', 'docs', 'patcher.js')
 OUT = os.path.join(HERE, 'Open500 LA Firmware Patcher.html')
 FIRMWARE_NAME = 'LA 2.xx firmware (or newer)'
+OUT_OS, OS_NAME = os.path.join(HERE, 'Open500 LA OS Patcher.html'), 'the Open500 LA OS %s (all LA tools built in)' % VERSION
 FACTORY_SHA256 = '7ba01305b1b2c89701e0d7c1d92973920a76c13d0232d9cbc579767332c2940d'
-SIZE, OS_HDR, CRC_OFF, HOOK_OFF = 514732, 0x10000, 0x10010, 0x2B328
+SIZE, OS_HDR, CRC_OFF, HOOK_OFF, SIZE_OFF = 514732, 0x10000, 0x10010, 0x2B328, 0x1000C
 
 PAGE = r'''<!doctype html>
 <html lang="en">
@@ -50,11 +54,11 @@ p { margin:0; }
 <p class="sub">Updates the factory Akai MPC500 OS 1.31 to @@FIRMWARE@@.</p>
 <label id="drop">
   <input id="file" type="file" accept=".bin">
-  <strong>Drop the factory mpc500.bin here</strong>
+  <strong>Drop the original Akai mpc500.bin here</strong>
   <span>or click to choose it</span>
 </label>
 <p id="status" role="status"></p>
-<a id="save" download="MPC500.bin">Save MPC500.bin</a>
+<a id="save" download="@@BIN@@">Save @@BIN@@</a>
 <p class="note">Your file stays on this computer. The patcher only accepts the unmodified Akai OS 1.31 file, and it checks that the result matches the updated firmware byte for byte.</p>
 </main>
 <script>
@@ -69,13 +73,15 @@ var statusEl = document.getElementById('status'), save = document.getElementById
 function show(state, text) { statusEl.dataset.state = state; statusEl.textContent = text; }
 function patch(buf) {
   var u = new Uint8Array(buf);
+  if (Open500Patcher.crc32(u) === PATCH.result_crc32)
+    return show('ok', 'This file is already finished. You do not need the patcher: copy it to the card as @@BIN@@ and flash it. Keep only one .bin file on the card.');
   if (u.length === PATCH.size && Open500Patcher.crc32(u) === OLDER_OPEN500_CRC32)
-    return show('bad', 'This is an older Open500 firmware. Choose the factory Akai mpc500.bin instead.');
+    return show('bad', 'This file is an older Open500 version, already patched. Choose the original Akai mpc500.bin (OS 1.31) instead.');
   var r = Open500Patcher.applyPatch(u, PATCH);
   if (!r.ok) return show('bad', r.error);
   url = URL.createObjectURL(new Blob([r.data], { type: 'application/octet-stream' }));
   save.href = url; save.classList.add('show');
-  show('ok', 'Patched and verified. Save the file below.');
+  show('ok', 'Done. Save the file below, copy it to the card and flash it. Keep only one .bin file on the card.');
 }
 function handle(file) {
   if (!file) return;
@@ -109,7 +115,8 @@ def main():
         sys.exit(__doc__)
     factory, updated, older = (open(p, 'rb').read() for p in sys.argv[1:])
     assert hashlib.sha256(factory).hexdigest() == FACTORY_SHA256, 'first file is not the factory OS 1.31'
-    assert len(factory) == len(updated) == len(older) == SIZE, 'unexpected file size'
+    assert len(factory) == len(older) == SIZE and SIZE <= len(updated) <= 0xE0000, 'unexpected file size'
+    append = updated[SIZE:]; out_path, fw_name = (OUT_OS, OS_NAME) if append else (OUT, FIRMWARE_NAME)
     assert os_crc(updated) == struct.unpack('<I', updated[CRC_OFF:CRC_OFF + 4])[0], 'updated firmware has a bad OS CRC'
 
     blocks = []
@@ -120,28 +127,30 @@ def main():
             else:
                 blocks.append([i, i + 1])
     for a, b in blocks:
-        assert set(factory[a:b]) <= {0} or a == HOOK_OFF, 'patch would overwrite Akai data at %#x' % a
+        assert set(factory[a:b]) <= {0} or a == HOOK_OFF or SIZE_OFF <= a < b <= SIZE_OFF + 4 \
+            or any(o <= a < b <= o + len(new) for o, old, new in VERSION_EDITS), 'patch would overwrite Akai data at %#x' % a
 
-    rebuilt = bytearray(factory)
+    rebuilt = bytearray(factory) + append
     for a, b in blocks:
         rebuilt[a:b] = updated[a:b]
     rebuilt[CRC_OFF:CRC_OFF + 4] = struct.pack('<I', os_crc(rebuilt))
     assert bytes(rebuilt) == updated, 'factory + patch does not equal the updated firmware'
 
     patch = {
-        'name': FIRMWARE_NAME, 'target': 'Akai MPC500 OS 1.31 (mpc500.bin)', 'size': SIZE,
+        'name': fw_name, 'target': 'Akai MPC500 OS 1.31 (mpc500.bin)', 'size': SIZE,
         'base_crc32': zlib.crc32(factory) & 0xffffffff, 'base_sha256': FACTORY_SHA256,
         'result_crc32': zlib.crc32(updated) & 0xffffffff, 'result_sha256': hashlib.sha256(updated).hexdigest(),
         'os_header': OS_HDR, 'crc_off': CRC_OFF, 'os_size': struct.unpack('<I', factory[OS_HDR + 0xC:OS_HDR + 0x10])[0],
         'patches': [{'off': a, 'orig': factory[a:b].hex(), 'data': updated[a:b].hex()} for a, b in blocks],
     }
+    if append: patch['append'] = append.hex()
     patcher = open(PATCHER_JS, encoding='utf-8').read()
     assert '</script' not in patcher
-    html = (PAGE.replace('@@FIRMWARE@@', FIRMWARE_NAME).replace('@@PATCHER@@', patcher)
+    html = (PAGE.replace('@@FIRMWARE@@', fw_name).replace('@@BIN@@', BIN_NAME if append else 'MPC500.bin').replace('@@PATCHER@@', patcher)
             .replace('@@PATCH@@', json.dumps(patch)).replace('@@OLDER_CRC@@', str(zlib.crc32(older) & 0xffffffff)))
-    with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
+    with open(out_path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(html)
-    print('wrote', OUT)
+    print('wrote', out_path, '(%d bytes appended)' % len(append))
     print('%d blocks, %d bytes; crc32 %08x -> %08x' % (len(blocks), sum(b - a for a, b in blocks), patch['base_crc32'], patch['result_crc32']))
 
 
