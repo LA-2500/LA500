@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); SDK = os.path.join(HERE, '..'
 os.environ['OPEN500_STANDALONE'] = '1'; sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(SDK, 'examples'), SDK]
 import importlib, hub
-VERSION = '3.4'                                       # the one place for it: OTHER > Version, LA500v34.bin, the patcher page
+VERSION = '3.5'                                       # the one place for it: OTHER > Version, LA500v35.bin, the patcher page
 VERSION_TEXT, BIN_NAME = 'LA500 v' + VERSION, 'LA500v%s.bin' % VERSION.replace('.', '')
 FXROM_OFF, TEXT_OFF = 0xB8000, 0xB7FF0                # printfx.py calls the effects at this address; the text ends just before it
 # OTHER > Version: (file offset, Akai's bytes, ours): the text's address; the field, 5 -> 10 letters wide; its blank text, 9 -> 10

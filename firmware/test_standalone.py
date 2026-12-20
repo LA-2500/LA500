@@ -12,6 +12,7 @@ import hub, validate
 from validate import Harness
 from mpcmod import EVQ, SCRATCH
 from build_standalone import FXROM_OFF, TEXT_OFF, VERSION_EDITS, VERSION_TEXT      # after hub: hub is the normal build here
+from tc3000 import NR_SITES
 MAIN = hub.SL_MAINPG; KEYS = 0x881C0640
 
 def boot(fw, dirty=False, limit=None):
@@ -59,6 +60,7 @@ for dirty in (False, True):
     page(s, 0); s.fire(5); assert slots(s) == [] and s.lcd_text() == ''
     page(s, MAIN); steps = s.fire(1)[0]; s.fire(300)
     assert slots(s) == ref, '\n'.join('%s\n%s' % z for z in zip(ref, slots(s)) if z[0] != z[1])
+    for ad_, _, new in NR_SITES: assert [e.rd(ad_ + 2 * i, 2) for i in range(len(new))] == new, 'TC 3000: OS patch at %#x' % ad_
     assert s.other_menu() == menu; assert s.ram_r32(s.MGR) == s.LIST_HEAD and s.list_end() == s.LIST_HEAD
     txt = s.lcd_text(); assert 'LOADED' not in txt and 'OPEN' not in txt, txt
     print('power-on (RAM %s): 13 add-ons, same addresses, code and OTHER menu as with the WAVs; silent; install fire = %d steps' % ('dirty' if dirty else 'zero', steps))

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """TC 3000 - MPC3000 timing correct on the MPC500 -> TC3000.WAV. While it is loaded:
   * the TC button opens this TC page instead of the OS one:   "TC:1/16  SW:66%"  /  "DO IT = EDIT"
-    TC = the OS Timing Correct (1/8 1/8T 1/16 1/16T 1/32 1/32T OFF), SW = the OS Swing% in the MPC3000 steps
-    50 54 58 62 66 71 75. Both are the OS's own settings (parameters 0x10019 / 0x1001A), not copies.
-  * notes RECORDED while it is loaded land on MPC3000 swing positions: the OS snaps them (MPC500 rule), then the
-    add-on moves each NEW swung note to the MPC3000 tick once the playhead has passed it (old notes never touched).
-  * Note Repeat swings like an MPC3000 (two small patches in the OS code, inside the OS code itself: nothing calls
-    into the add-on, so they are harmless if the add-on goes away; power off = original OS).
+    TC = the OS Timing Correct (1/8 1/8T 1/16 1/16T 1/32 1/32T OFF), SW = the OS Swing%, every value 50..75 as on the
+    MPC3000. Both are the OS's own settings (parameters 0x10019 / 0x1001A), not copies.
+  * notes RECORDED while it is loaded land where an MPC3000 puts them, and Note Repeat swings like one: two patches in the
+    OS code, inside the OS code itself (nothing calls into the add-on, so they are harmless if the add-on goes away; power
+    off = original OS). The recorder's patch also takes the MPC3000's choice of step (below).
   * DO IT on the TC page -> EDIT page for existing notes:  "BAR  1-  4 TK  1"  /  "LATER    +2  ALL"
     bars from-to (opens on the whole sequence), track, SHIFT (EARLIER -24 .. NO SHIFT .. LATER +24 ticks), pads: ALL,
     or the pads you hit (each hit adds the pad, hitting it again takes it out; " A05" one pad, " 3PD" three pads; no
@@ -22,11 +21,13 @@
     Switching type moves the OS Swing% to the nearest step of the new type (75 -> 71, 62 <-> 63, 66 <-> 67: same timing).
     The TC page shows "SP" at the end of row 2 in SP-1200 mode.
 
-MPC3000 swing (96 ticks per quarter; swung note = odd grid step, offset after it):
-    1/16: 0 2 4 6 8 10 12   1/8: 0 4 8 12 16 20 24   1/32: 0 1 2 3 4 5 6     (SW 50 54 58 62 66 71 75)
-    = ((SW - 48) >> 2) << log2(grid / 12): the 1/32 offset rounded to the nearest tick, doubled per grid size (gives
-    the user's MPC3000 data: 66% = exact 2:1 at 1/16 and 1/8). MPC500 (OS 0x884B94C0): trunc((SW-50) * grid / 50).
-    Snap: step = (tick + grid/2 - 1) / grid (OS rule), tick = step*grid (+ offset on odd steps, straight grids only).
+MPC3000 swing (96 ticks per quarter), measured on its OS 3.12 at every setting 50..75 (LA OS v3.5; v3.4 and older had
+1/8 at 66% one tick late and took the nearest EVEN step):
+    amount: the odd steps are late by ((SW-50) * grid + 25) / 50 ticks. 1/8 at 66% = 15, not 16.
+    step: the one nearest to where the swing PUTS it, a tie goes to the earlier: 1/16 at 66%: 16 -> 0, 17 -> 32, 40 -> 32,
+    41 -> 48. Straight and triplet grids: the same without the delay.
+    SP-1200 type: the nearest even step, then the delay (its choice of step is not measured).
+MPC500 (OS): trunc((SW-50) * grid / 50), the nearest even step: (tick + grid/2 - 1) / grid.
 
 OS addresses (MPC500 OS 1.31, firmware read 2026-11-02, see memory mpc500-swing):
   TC page object 0x8849BA24 (pushed by the TC key handler 0x884E5126); push_page 0x884E718E mode 2 = back (mpcmod).
@@ -34,7 +35,9 @@ OS addresses (MPC500 OS 1.31, firmware read 2026-11-02, see memory mpc500-swing)
   case: 0x10019 TC 0..6 = 48/32/24/16/12/8/1 ticks, 0x1001A Swing 50..75 (Grid uses this for the tempo).
   Sequence: README / Seq Tools (*(u32*)0x8847CBC8, events 16 B from +0x1C10 {tick, track, 0x90, note, vel, dur},
   END 0x7FFFFFFF, bar table +0x30, bars u16 +0x1C), PLAYPTR 0x8847CBD0 = next event to play. Pad note: program +
-  0x1ED8 + pad (Grid). Note Repeat swing: 0x884B9560 (grid r14 -> r6) and 0x884BA99A (grid r13 -> r14).
+  0x1ED8 + pad (Grid). Note Repeat swing: 0x884B9560 (grid r14 -> r6).
+  Recording: 0x884BA978 works out, every tick, the place for a note played now (sequencer +0xAC8 tick, +0xB04 grid ->
+  +0xB2C place, grid r13); the recorder 0x884B9AA0 stores the note there. 0x884B2B14 = DO IT of the OS's own TC page.
 """
 import sys, os, struct
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -51,28 +54,63 @@ PROG_BASE, PROG_IDX, PROG_STRIDE, NOTE_A = 0x8837B5AC, 0x8847C0E2, 0x1F98, 0x1ED
 BANKOBJ = 0x8849C98C
 TICKS = [48, 32, 24, 16, 12, 8, 1]
 TC_OPTS = ["1/8  ", "1/8T ", "1/16 ", "1/16T", "1/32 ", "1/32T", "OFF  "]
-SWSTEPS = [50, 54, 58, 62, 66, 71, 75]
-SWSTEPS_SP = [50, 54, 58, 63, 67, 71, 71]                    # SP-1200: six settings (the 7th entry is never kept: -> 71 = #5)
-SW_TH = ([54, 58, 62, 66, 71, 75], [54, 58, 62, 66, 70, 127])   # OS Swing% >= TH[i-1] -> step i (MPC3000, SP-1200)
+SWSTEPS = list(range(50, 76))
+NSP = 6                                                       # SP-1200: six settings (the entries after them are never kept: -> 71)
+SWSTEPS_SP = [50, 54, 58, 63, 67, 71] + [71] * (len(SWSTEPS) - NSP)
+SW_TH_SP = [52, 56, 61, 65, 69]                               # OS Swing% >= TH[i-1] -> step i: the nearest
 SP_GRID, K_PARAMS = 4, 0x15                                   # SP-1200 TC OFF: 24 PPQN = 4 ticks; PARAMS key code (printfx, HW)
 def _swstr(steps): return b''.join(b'%d%%\0' % s for s in steps)
-assert len(_swstr(SWSTEPS)) == len(_swstr(SWSTEPS_SP)) == 28
+assert len(_swstr(SWSTEPS)) == len(_swstr(SWSTEPS_SP)) == 4 * len(SWSTEPS) < 128
 SHIFT_OPTS = ["EARLIER %3d" % (i - 24) if i < 24 else ("NO SHIFT   " if i == 24 else "LATER   +%2d" % (i - 24)) for i in range(49)]
 NS, BEHIND, NPEND = 40, 8, 8         # snapshot: 8 events behind the playhead + 32 ahead; pending new notes
-# Note Repeat patch sites: (address, original words, new code(asm) )
-def _site(addr, grid_r, out_r):
-    s = SHAsm(addr)
-    s.add_imm(-48, 0); s.shlr2(0); s.mov_rm_rn(grid_r, 6); s.shlr2(6); s.shlr2(6); s.mov_rm_rn(6, 1); s.shlr(1)
-    s.sub(1, 6); s.shad(6, 0); s.mov_rm_rn(0, out_r)
-    return s
+# The OS patches: (address, original words, new words)
 NR1_ORIG = [0x70ce, 0x0e07, 0x061a, 0x326d, 0xe2fc, 0x060a, 0x462c, 0x6063, 0x4004, 0xc901, 0x360c]
-NR2_ORIG = [0x70ce, 0x0d07, 0x061a, 0x326d, 0x0e0a, 0x4e3c, 0x60e3, 0x4004, 0xc901, 0x3e0c]
-def _words(s, n):
-    b = s.assemble(); w = [struct.unpack_from('<H', b, i)[0] for i in range(0, len(b), 2)]
-    return (w + [0x0009] * n)[:n]
-NR1_NEW = _words(_site(0x884B9560, 14, 6), 11)
-NR2_NEW = _words(_site(0x884BA99A, 13, 14), 10)
-NR_SITES = [(0x884B9560, NR1_ORIG, NR1_NEW), (0x884BA99A, NR2_ORIG, NR2_NEW)]
+#          the same sum with + 25 before the divide by 50, in place of the correction for a negative result
+NR1_NEW = [0x70ce, 0x0e07, 0x061a, 0x7619, 0x326d, 0xe2fc, 0x060a, 0x462c, 0x0009, 0x0009, 0x0009]
+REC = 0x884BA978
+REC_ORIG = [0x8830, 0x8903, 0x8818, 0x8901, 0x880c, 0x8b18, 0xd28c, 0x420b, 0x0009, 0x2f02, 0xe2fa, 0x850d,
+            0xe3fc, 0x600d, 0x402d, 0xd289, 0xc97f, 0x70ce, 0x0d07, 0x061a, 0x326d, 0x0e0a, 0x4e3c, 0x60e3,
+            0x4004, 0xc901, 0x3e0c, 0xe00b, 0x4018, 0x7004, 0x0dbe, 0xe00b, 0x62d3, 0x4018, 0xe600, 0x70c8,
+            0x36d7, 0x01be, 0x326e, 0x4221, 0x6c03, 0x312c, 0xd27c, 0x71ff, 0x420b, 0x60d3, 0x6603, 0xc901,
+            0x0e07, 0x7c64, 0x60c3, 0x0e1a, 0x0d67, 0x021a, 0x3e2c, 0x7c90, 0x0be6, 0x60c3, 0x04be]
+def _rec():
+    """grid r13 (= r0), r14 = 0, r11 = sequencer -> r14 = place, also at +0xB2C; then r4 = *(+0xABC) as the OS code after it wants.
+    Last word = data: -1 = the step nearest where the swing puts it (MPC3000), 0 = the nearest even step (SP-1200)"""
+    s = SHAsm(REC); fix = []
+    def br(op, lbl): fix.append((len(s.words), lbl)); s._emit(op << 8)
+    lab = {}
+    def here(n): lab[n] = len(s.words)
+    def lit(addr, rn):                                        # mov.l @(disp,PC): a constant the OS code has already
+        pc = (REC + 2 * len(s.words) + 4) & ~3; d = addr - pc; assert 0 <= d < 1024 and not d & 3
+        s._emit(0xD000 | rn << 8 | d >> 2)
+    s._emit(0x8830); br(0x89, 'sw'); s._emit(0x8818); br(0x89, 'sw'); s._emit(0x880C); br(0x8F, 'snap'); s.mov_imm(0, 12)   # 48, 24, 12
+    here('sw')
+    lit(0x884BABB8, 2); s.jsr(2); s.nop()                     # the settings
+    s._emit(0x850D); s.mov_imm(-6, 2); s._emit(0x402D); s.and_imm(0x7F); s.add_imm(-50, 0)                # r0 = SW - 50
+    s.mul_l(0, 13); lit(0x884BABBC, 2); s.sts_macl(6); s.add_imm(25, 6); s.dmulu_l(6, 2); s.sts_mach(14)  # / 50
+    s.mov_imm(-4, 3); s.shad(3, 14)                           # r14 = delay
+    fw_ = len(s.words); s._emit(0); s.and_rr(14, 12)          # r12 = the delay as far as the choice of step goes
+    here('snap')
+    s.mov_imm(11, 0); s.shll8(0); s.add_imm(-56, 0)            # +0xAC8
+    s._emit(0x01BE); s.mov_rm_rn(1, 3)                        # r3 = tick
+    lit(0x884BABC0, 2); s.shll(13); s.jsr(2); s.mov_rm_rn(13, 0)                                          # / (2 * grid); r2-r4 kept
+    s.mul_l(0, 13); s.sts_macl(6)                             # r6 = start of the pair of steps
+    s.sub(6, 3); s.shll(3); s.shlr(13); s.add_rr(13, 12); s.add_rr(13, 14)
+    s.cmpgt(12, 3); br(0x8F, 'done'); s.shll(13)              # up to half way to the second step: the first
+    s.add_rr(13, 12); s.cmpgt(12, 3); br(0x8D, 'done'); s.add_rr(13, 6)                                   # the next pair
+    s.sub(13, 6); s.add_rr(14, 6)                             # the second step
+    here('done')
+    s.mov_rm_rn(6, 14); s.mov_imm(11, 0); s.shll8(0); s.add_imm(44, 0); s._emit(0x0BE6); s.add_imm(-112, 0)
+    s._emit(0xA001); s._emit(0x04BE)                          # over the data word: bra +1; mov.l @(r0,r11),r4
+    w = list(s.words); fl = len(w); w.append(0xFFFF)
+    d = (REC + 2 * fl) - (REC + 2 * fw_ + 4); assert 0 <= d < 512; w[fw_] = 0x9C00 | d >> 1
+    for i, n in fix:
+        d = lab[n] - i - 2; assert -128 <= d < 128; w[i] |= d & 0xFF
+    assert len(w) == len(REC_ORIG), len(w)
+    return w
+REC_NEW = _rec()
+REC_FLAG = REC + 2 * (len(REC_NEW) - 1)
+NR_SITES = [(0x884B9560, NR1_ORIG, NR1_NEW), (REC, REC_ORIG, REC_NEW)]
 
 pg = PageAddon("tc3000", open_press=None)
 pg.other_menu("TC 3000")
@@ -148,21 +186,26 @@ ps.cancel_fn = s_cancel
 ps.on_doit(go_back)
 
 def emit_snap(m):
-    """'__tcsnap0': r4 = tick, r5 = grid, r6 = swing offset -> r0 = MPC3000 position. r0-r7"""
+    """'__tcsnap0': r4 = tick, r5 = grid, r6 = swing offset -> r0 = the place (MPC3000 or SP-1200 choice of step). r0-r7"""
     a = m.a
     a.deflabel('__tcsnap0'); a.stsl_pr()
-    rt = m.newlabel('rt'); ev = m.newlabel('ev')
+    rt, rx, sp, odd = (m.newlabel(n) for n in ('rt', 'rx', 'ssp', 'odd'))
     a.mov_imm(1, 0); a.cmpeq(5, 0); a.bt_lbl(rt)                                           # TC OFF: as it is
     a.movl_st_dec(4, 15); a.movl_st_dec(5, 15); a.movl_st_dec(6, 15)
-    a.mov_rm_rn(5, 0); a.shlr(0); a.add_rr(0, 4); a.add_imm(-1, 4); pg._hcall(m, '__udiv')   # r0 = step
+    a.shll(5); pg._hcall(m, '__udiv')                                                      # r0 = pair of steps
     a.movl_ld_inc(15, 6); a.movl_ld_inc(15, 5); a.movl_ld_inc(15, 4)
-    a.mul_l(5, 0); a.sts_macl(2); a.tst_imm(1); a.bt_lbl(ev); a.add_rr(6, 2); a.deflabel(ev)
-    a.mov_rm_rn(2, 0); a.ldsl_pr(); a.rts(); a.nop()
+    a.mov_rm_rn(5, 1); a.shll(1); a.mul_l(1, 0); a.sts_macl(2); a.sub(2, 4); a.shll(4)     # r1 = 2 grids, r2 = start, r4 = 2 x rest
+    ld(m, LMODE, 0); a.mov_imm(0, 3); a.tst_rr(0, 0); a.bf_lbl(sp); a.mov_rm_rn(6, 3); a.deflabel(sp); a.add_rr(5, 3)
+    a.mov_rm_rn(5, 1); a.shll(1)                                                           # (ld uses r1)
+    a.mov_rm_rn(2, 0); a.cmpgt(3, 4); a.bf_lbl(rx)                                         # the first step
+    a.add_rr(1, 3); a.cmpgt(3, 4); a.bf_lbl(odd); a.add_rr(1, 0); a.bra_lbl(rx); a.nop()   # the next pair
+    a.deflabel(odd); a.add_rr(5, 0); a.add_rr(6, 0)
+    a.deflabel(rx); a.ldsl_pr(); a.rts(); a.nop()
     a.deflabel(rt); a.mov_rm_rn(4, 0); a.ldsl_pr(); a.rts(); a.nop()
     m.pool_jump()
 
 def emit_off(m, rg, rs, rd):
-    """rd = MPC3000 swing offset for grid rg, swing rs (straight grids 48/24/12, else 0). r0, r1, rd"""
+    """rd = swing delay for grid rg, swing rs (straight grids 48/24/12, else 0). r0, r1, rd"""
     a = m.a
     z, x = m.newlabel('oz'), m.newlabel('ox')
     a.mov_rm_rn(rg, 0)
@@ -170,8 +213,8 @@ def emit_off(m, rg, rs, rd):
     a.mov_imm(48, 1); a.cmpeq(1, 0); a.bt_lbl(ok); a.mov_imm(24, 1); a.cmpeq(1, 0); a.bt_lbl(ok)
     a.mov_imm(12, 1); a.cmpeq(1, 0); a.bf_lbl(z)
     a.deflabel(ok)
-    a.mov_rm_rn(rs, rd); a.add_imm(-48, rd); a.shlr2(rd)                                  # 1/32 offset
-    a.shlr2(0); a.shlr2(0); a.mov_rm_rn(0, 1); a.shlr(1); a.sub(1, 0); a.shad(0, rd)       # << log2(grid/12)
+    a.mov_rm_rn(rs, rd); a.add_imm(-50, rd); a.mul_l(0, rd); a.sts_macl(rd); a.add_imm(25, rd)
+    m.imm32(5243, 1); a.mul_l(1, rd); a.sts_macl(rd); a.shlr16(rd); a.shlr2(rd)            # / 50 (right up to 43698)
     a.bra_lbl(x); a.nop()
     a.deflabel(z); a.mov_imm(0, rd)
     a.deflabel(x)
@@ -191,8 +234,8 @@ def fire(m):
     st(m, 9, LTCI); m.imm32(ID_TC, 4); a.mov_rm_rn(9, 5); call(m, '__tcpset0')
     a.deflabel(nt)
     rdb(m, SWI, 9)
-    # SP-1200: six steps; the wheel past 71% (the 7th entry, also "71%") goes back to 71% = step 5
-    nc7 = m.newlabel('nc7'); ld(m, LMODE, 0); a.tst_rr(0, 0); m.bt_far(nc7); a.mov_imm(6, 0); a.cmpeq(0, 9); m.bf_far(nc7)
+    # SP-1200: six steps; the wheel past 71% (the entries after it, also "71%") goes back to 71% = step 5
+    nc7 = m.newlabel('nc7'); ld(m, LMODE, 0); a.tst_rr(0, 0); m.bt_far(nc7); a.mov_imm(NSP, 0); a.cmphs(0, 9); m.bf_far(nc7)
     a.mov_imm(5, 9); m.imm32(SWI, 1); a.mov_rm_rn(9, 0); a.movb_st(0, 1); m.imm32(EVQ + 0x70, 1); a.mov_imm(1, 0); a.movl_st(0, 1)
     a.deflabel(nc7)
     ld(m, LSWI, 0); a.cmpeq(9, 0); ns_ = m.newlabel('ns'); m.bt_far(ns_)
@@ -213,15 +256,22 @@ def doit(m):
 pg.on_doit(doit)
 
 def init(m):
-    """Note Repeat patches (only if the OS code is exactly the expected one)"""
+    """the OS patches (each only if the OS code is exactly the expected one)"""
     a = m.a
-    for addr, orig, new in NR_SITES:
-        skip = m.newlabel('np')
-        for i, w in enumerate(orig):
-            m.imm32(addr + 2 * i, 1); a.movw_ld(1, 0); a.extu_w(0, 0); m.imm32(w, 2); a.cmpeq(2, 0); m.bf_far(skip)
-        for i, w in enumerate(new):
-            m.imm32(addr + 2 * i, 1); m.imm32(w, 0); a.movw_st(0, 1)
-        a.deflabel(skip); m.pool_jump()
+    ns_, cl, sk, wl, nx = (m.newlabel(n) for n in ('ps', 'pc', 'pk', 'pw', 'pn'))
+    a.stc_sr(0); a.mov_rm_rn(0, 7); a.or_imm(0xF0); a.ldc_sr(0)                            # interrupts off: the sequencer runs this code
+    a.movl_pool('__tcsites', 3); a.mov_imm(len(NR_SITES), 6)
+    a.deflabel(ns_)
+    a.movl_ld_inc(3, 4); a.movl_ld_inc(3, 5)                                               # address, words; then original, new
+    a.mov_rm_rn(5, 2); a.shll(2); a.add_rr(3, 2); a.movl_st_dec(2, 15)                     # (new)
+    a.mov_rm_rn(4, 1); a.movl_st_dec(5, 15)
+    a.deflabel(cl); a.movw_ldinc(1, 0); a.movw_ldinc(3, 2); a.cmpeq(0, 2); a.bf_lbl(sk); a.dt(5); a.bf_lbl(cl)
+    a.movl_ld_inc(15, 5); a.movl_ld_inc(15, 3); a.mov_rm_rn(4, 1)
+    a.deflabel(wl); a.movw_ldinc(3, 0); a.movw_st(0, 1); a.add_imm(2, 1); a.dt(5); a.bf_lbl(wl); a.bra_lbl(nx); a.nop()
+    a.deflabel(sk); a.movl_ld_inc(15, 5); a.movl_ld_inc(15, 3); a.shll(5); a.add_rr(5, 3)
+    a.deflabel(nx); a.dt(6); a.bf_lbl(ns_)
+    a.ldc_sr(7)
+    m.pool_jump()
 pg.init_fn = init
 
 def subs(m):
@@ -254,6 +304,9 @@ def subs(m):
     a.mov_imm(75, 1); c2 = m.newlabel('c2'); a.cmpgt(1, 11); a.bf_lbl(c2); a.mov_imm(75, 11); a.deflabel(c2)
     st(m, 11, GSW)
     call(m, '__tcmode0')                                                                 # v3.0: swing type changed?
+    # the recorder's choice of step follows the type (only if our patch is there)
+    nf_ = m.newlabel('nfl'); m.imm32(REC + 12, 1); a.movw_ld(1, 0); a.extu_w(0, 0); m.imm32(REC_NEW[6], 2); a.cmpeq(2, 0); a.bf_lbl(nf_)
+    ld(m, LMODE, 0); a.add_imm(-1, 0); m.imm32(REC_FLAG, 1); a.movw_st(0, 1); a.deflabel(nf_)
     # SP-1200 with TC OFF: the 24 PPQN grid (4 ticks)
     sg_ = m.newlabel('sg'); ld(m, LMODE, 0); a.tst_rr(0, 0); a.bt_lbl(sg_); a.mov_imm(1, 0); a.cmpeq(0, 10); a.bf_lbl(sg_)
     a.mov_imm(SP_GRID, 10); a.deflabel(sg_); st(m, 10, G)
@@ -381,13 +434,16 @@ def subs(m):
     a.deflabel('__tcswt0'); ld(m, LMODE, 0); a.tst_rr(0, 0); a.movl_pool('tc_swt', 2); w0 = m.newlabel('w0'); a.bt_lbl(w0)
     a.movl_pool('__tcswsp1', 2); a.deflabel(w0); a.rts(); a.nop()
     m.pool_jump()
-    # __tcsidx0: r4 = OS Swing% -> r5 = step of the type in use (the step at or below; SP 62 -> 63, 66 -> 67). r0
+    # __tcsidx0: r4 = OS Swing% -> r5 = step of the type in use (SP-1200: the nearest, 62 -> 63, 66 -> 67). r0
     a.deflabel('__tcsidx0'); a.mov_imm(0, 5); ld(m, LMODE, 0); a.tst_rr(0, 0); spi = m.newlabel('spi'); m.bf_far(spi)
-    for mode in (0, 1):
-        if mode: a.deflabel(spi)
-        for i, s in enumerate(SW_TH[mode], 1):
-            n = m.newlabel('sw'); a.mov_imm(s, 0); a.cmpge(0, 4); a.bf_lbl(n); a.mov_imm(i, 5); a.deflabel(n)
-        a.rts(); a.nop()
+    lo, hi = m.newlabel('ilo'), m.newlabel('ihi')
+    a.mov_rm_rn(4, 5); a.add_imm(-50, 5); a.cmppz(5); a.bt_lbl(lo); a.mov_imm(0, 5); a.deflabel(lo)
+    a.mov_imm(len(SWSTEPS) - 1, 0); a.cmpgt(0, 5); a.bf_lbl(hi); a.mov_rm_rn(0, 5); a.deflabel(hi)
+    a.rts(); a.nop()
+    a.deflabel(spi)
+    for i, s in enumerate(SW_TH_SP, 1):
+        n = m.newlabel('sw'); a.mov_imm(s, 0); a.cmpge(0, 4); a.bf_lbl(n); a.mov_imm(i, 5); a.deflabel(n)
+    a.rts(); a.nop()
     m.pool_jump()
     # __tcgo0: r5 = page -> opens it IN PLACE of the open one (OS back, then push: the page stack stays as deep; printfx px_go)
     a.deflabel('__tcgo0'); a.stsl_pr(); a.movl_st_dec(5, 15)
@@ -406,10 +462,10 @@ def subs(m):
     m.imm32(SWI, 1); a.mov_rm_rn(5, 0); a.movb_st(0, 1); st(m, 5, LSWI)
     call(m, '__tcswt0'); a.mov_rm_rn(5, 0); a.shll2(0); a.add_rr(0, 2); a.movl_ld(2, 11); st(m, 11, GSW)
     m.imm32(ID_SW, 4); a.mov_rm_rn(11, 5); call(m, '__tcpset0')
-    # SW strings (7 x "NN%\0", in the choice's string table: widget +0x24 model, +0x20 desc, +4 strings)
+    # SW strings (26 x "NN%\0", in the choice's string table: widget +0x24 model, +0x20 desc, +4 strings)
     m.imm32(pg.addr['values'][fidp(pg, SWI)], 1); a.movl_ld_disp(1, 0x24, 1); a.movl_ld_disp(1, 0x20, 1); a.movl_ld_disp(1, 4, 1)
     a.tst_rr(13, 13); a.movl_pool('__tcstr0', 2); s0 = m.newlabel('s0'); a.bt_lbl(s0); a.movl_pool('__tcstr1', 2); a.deflabel(s0)
-    a.mov_imm(28, 3); cl_ = m.newlabel('cl')
+    a.mov_imm(4 * len(SWSTEPS), 3); cl_ = m.newlabel('cl')
     a.deflabel(cl_); a.movb_ld(2, 0); a.movb_st(0, 1); a.add_imm(1, 2); a.add_imm(1, 1); a.dt(3); a.bf_lbl(cl_)
     m.imm32(pg.addr['dlabels'][MODEL], 1); a.mov_imm(ord(' '), 0); a.mov_imm(ord(' '), 3); a.tst_rr(13, 13); s1 = m.newlabel('s1')
     a.bt_lbl(s1); a.mov_imm(ord('S'), 0); a.mov_imm(ord('P'), 3); a.deflabel(s1); a.movb_st(0, 1); a.add_imm(1, 1); a.movb_st(3, 1)
@@ -430,6 +486,11 @@ def subs(m):
     for lbl, steps in (('__tcstr0', SWSTEPS), ('__tcstr1', SWSTEPS_SP)):
         a.deflabel(lbl); bs_ = _swstr(steps)
         for i in range(0, len(bs_), 2): a._emit(bs_[i] | (bs_[i + 1] << 8))
+    while (len(a.words) * 2 + a.base) & 3: a.nop()
+    a.deflabel('__tcsites')
+    for ad_, o_, n_ in NR_SITES:
+        for w in (ad_ & 0xFFFF, ad_ >> 16, len(o_), 0, *o_, *n_): a._emit(w)
+        assert not (len(o_) + len(n_)) & 1
     a.deflabel(skip)
 
 
@@ -659,12 +720,14 @@ pe.on_doit(e_doit)
 
 # =====================================================================================================================
 def ref_off(g, s):
-    return ((s - 48) >> 2) << ({48: 2, 24: 1, 12: 0}[g]) if g in (48, 24, 12) else 0
+    return ((s - 50) * g + 25) // 50 if g in (48, 24, 12) else 0
 
-def ref_snap(t, g, s):
+def ref_snap(t, g, s, sp=False):
+    """MPC3000: the nearest swung place, a tie to the earlier; SP-1200: the nearest even step, then the delay"""
     if g == 1: return t
-    step = (t + g // 2 - 1) // g
-    return step * g + (ref_off(g, s) if step & 1 else 0)
+    d = ref_off(g, s); place = lambda k: k * g + (d if k & 1 else 0)
+    if sp: return place((t + g // 2 - 1) // g)
+    return min((abs(t - place(k)), place(k)) for k in range(max(0, t // g - 2), t // g + 3))[1]
 
 def ref_mpc500(g, s):
     return int((s - 50) * g / 50) if g in (48, 24, 12) else 0
@@ -676,11 +739,10 @@ if __name__ == '__main__':
     from mpcmod import HOOKS
     from pages import ENABLE_DOIT, ENABLE_CANCEL, SET_FOCUS
     from testkit import PageTest, FIRMWARE
-    # the MPC3000 table we promised
-    assert [ref_off(24, s) for s in SWSTEPS] == [0, 2, 4, 6, 8, 10, 12]
-    assert [ref_off(48, s) for s in SWSTEPS] == [0, 4, 8, 12, 16, 20, 24]
-    assert [24 + ref_off(24, s) for s in SWSTEPS] == [24, 26, 28, 30, 32, 34, 36]
-    assert [48 + ref_off(48, s) for s in SWSTEPS] == [48, 52, 56, 60, 64, 68, 72]
+    # the MPC3000 as measured: delays at 50 54 58 62 66 71 75, and the choice of step
+    M7 = (50, 54, 58, 62, 66, 71, 75)
+    assert [ref_off(24, s) for s in M7] == [0, 2, 4, 6, 8, 10, 12] and [ref_off(48, s) for s in M7] == [0, 4, 8, 12, 15, 20, 24]
+    assert [ref_snap(x, 24, 66) for x in (16, 17, 40, 41)] == [0, 32, 32, 48] and [ref_snap(x, 24, 50) for x in (12, 13)] == [0, 24]
 
     class OSTest(PageTest):
         """the OS code image in SDRAM (as the boot copy does), so the real OS code runs where we need it"""
@@ -711,32 +773,45 @@ if __name__ == '__main__':
                                     s.add_rr(0, 1), s.movl_st(5, 1), s.movl_st_disp(6, 4, 1), s.rts(), s.nop()))
     h.load_hub(); h.load_wav(out); h.fire(10)
     # --- 1. the OS Note Repeat swing code, before the patch = the MPC500 table ---
-    def nr_run(site, g, s):
+    def nr_run(g, s):
         """run the OS code from the settings read to the offset; returns the offset register"""
-        start, stop, rg, rout = ((0x884B9548, 0x884B9576, 14, 6) if site == 1 else (0x884BA984, 0x884BA9AE, 13, 14))
+        start, stop, rg, rout = 0x884B9548, 0x884B9576, 14, 6
         e.wr(SETTINGS + 0x1A, (e.rd(SETTINGS + 0x1A, 2) & ~(0x7F << 6)) | (s << 6), 2)
         regs = [0x22220000 + i for i in range(16)]; regs[15] = 0x88400000 - 512; regs[rg] = g
         e.r = regs[:]; e.pr = 0xDEADBEEE; e.pc = start; e.maxsteps = 100000
         assert e.run(stop_pc=stop), "OS swing code did not reach %08x" % stop
         return e.r[rout] - (1 << 32) if e.r[rout] & 0x80000000 else e.r[rout]
-    def nr_table(site): return {g: [nr_run(site, g, s) for s in SWSTEPS] for g in (48, 24, 12)}
+    def nr_table(): return {g: [nr_run(g, s) for s in SWSTEPS] for g in (48, 24, 12)}
     # (the add-on's init already patched the OS: put the original back for the 'before' run)
     patched = {a_: [e.rd(a_ + 2 * i, 2) for i in range(len(o))] for a_, o, n in NR_SITES}
     assert all(patched[a_] == n for a_, o, n in NR_SITES), "init patched both Note Repeat sites"
+    SEQR = 0x88E34000
+    def rec_run(g, s, tick):
+        """run the OS code that places a note recorded at 'tick'; returns the place"""
+        e.wr(SETTINGS + 0x1A, (e.rd(SETTINGS + 0x1A, 2) & ~(0x7F << 6)) | (s << 6), 2)
+        W32(SEQR + 0xAC8, tick); W32(SEQR + 0xB04, g); W32(SEQR + 0xABC, 0x12345678); W32(SEQR + 0xB2C, 0xEEEEEEEE)
+        regs = [0x22220000 + i for i in range(16)]; regs[15] = 0x88400000 - 512; regs[0] = regs[13] = g; regs[14] = 0; regs[11] = SEQR
+        e.r = regs[:]; e.pr = 0xDEADBEEE; e.pc = REC; e.maxsteps = 100000
+        assert e.run(stop_pc=0x884BA9EE), "OS recording code did not reach its end"
+        assert e.r[14] == R32(SEQR + 0xB2C) and e.r[4] == 0x12345678 and e.r[11] == SEQR and e.r[15] == regs[15] and e.r[8:11] == regs[8:11]
+        return e.r[14]
+    def rec_all(sws, sp=False):
+        return [(g, s, x, rec_run(g, s, x), ref_snap(x, g, s, sp)) for g, sw in ((48, sws), (24, sws), (12, sws), (32, (50, 66)), (16, (50, 66)), (8, (66,)))
+                for s in sw for x in list(range(2 * g + 1)) + [100000, 1000003] if rec_run(g, s, x) != ref_snap(x, g, s, sp)]
     for a_, o, n in NR_SITES:
         for i, w in enumerate(o): e.wr(a_ + 2 * i, w, 2)
-    for site in (1, 2):
-        got = nr_table(site)
-        want = {g: [ref_mpc500(g, s) for s in SWSTEPS] for g in (48, 24, 12)}
-        assert got == want, (site, got, want)
-    print("  ok OS Note Repeat swing, unpatched (both sites, run in the emulator): MPC500 = trunc((SW-50)*grid/50):")
-    print("     1/16 %s   1/8 %s" % ([24 + v for v in nr_table(1)[24]], [48 + v for v in nr_table(1)[48]]))
+    assert nr_table() == {g: [ref_mpc500(g, s) for s in SWSTEPS] for g in (48, 24, 12)}
+    for g in (48, 24, 16):
+        for s in (50, 66):
+            for x in range(2 * g + 1):
+                k = (x + g // 2 - 1) // g; assert rec_run(g, s, x) == k * g + (ref_mpc500(g, s) if k & 1 else 0), (g, s, x)
+    print("  ok OS code unpatched (run in the emulator): Note Repeat and recording = the MPC500 rule")
     for a_, o, n in NR_SITES:
         for i, w in enumerate(n): e.wr(a_ + 2 * i, w, 2)
-    for site in (1, 2):
-        got = nr_table(site)
-        assert got == {g: [ref_off(g, s) for s in SWSTEPS] for g in (48, 24, 12)}, (site, got)
-    print("  ok patched: MPC3000  1/16 %s   1/8 %s   1/32 %s" % ([24 + v for v in nr_table(1)[24]], [48 + v for v in nr_table(1)[48]], [12 + v for v in nr_table(1)[12]]))
+    assert nr_table() == {g: [ref_off(g, s) for s in SWSTEPS] for g in (48, 24, 12)}
+    print("  ok Note Repeat patched: MPC3000 at all 26 settings; 1/8 at 66%% = %d" % (48 + nr_run(48, 66)))
+    bad = rec_all(SWSTEPS); assert not bad, bad[:8]
+    print("  ok recording patched: every tick, all 26 settings, 1/8 1/16 1/32 and triplets = the MPC3000's place")
     # --- 2. TC button and TC page (parameters: a model of the OS parameter manager, which needs the booted OS) ---
     W32(PSTORE, 2); W32(PSTORE + 4, 50); W32(PUSHLOG, 0)
     # TC button: the OS TC page appears -> back + ours
@@ -745,9 +820,9 @@ if __name__ == '__main__':
     assert pushes[:2] == [(0, 2), (pg.page, 0)], pushes
     print("  ok TC button: the OS TC page is replaced (back, then the TC 3000 page)")
     t.open(); assert e.rd(TCI, 1) == 2 and e.rd(SWI, 1) == 0, "page shows the OS TC 1/16, SW 50"
-    e.wr(SWI, 4, 1); t.fire(2); assert R32(PSTORE + 4) == 66, R32(PSTORE + 4)
+    e.wr(SWI, 16, 1); t.fire(2); assert R32(PSTORE + 4) == 66, R32(PSTORE + 4)
     e.wr(TCI, 0, 1); t.fire(2); assert R32(PSTORE) == 0
-    W32(PSTORE, 2); t.close(); t.open(); assert e.rd(TCI, 1) == 2 and e.rd(SWI, 1) == 4
+    W32(PSTORE, 2); t.close(); t.open(); assert e.rd(TCI, 1) == 2 and e.rd(SWI, 1) == 16
     print("  ok TC page: shows the OS settings, SW 66% -> OS 66, TC 1/8 -> OS 0; reopened shows the OS values")
     assert R32(G) == 24 and R32(OFF) == 8 and R32(GSW) == 66
     # --- 3. recording: a sequence; notes appear near the playhead as the OS records them ---
@@ -898,11 +973,11 @@ if __name__ == '__main__':
     def pushes(): return [(R32(PUSHLOG + 16 * (k + 1)), R32(PUSHLOG + 16 * (k + 1) + 4)) for k in range(R32(PUSHLOG))]
     def swstrs():
         w = pg.values[fidp(pg, SWI)]; d_ = R32(R32(R32(w + 0x24) + 0x20) + 4)
-        return bytes(e.rd(d_ + i, 1) for i in range(28))
+        return bytes(e.rd(d_ + i, 1) for i in range(4 * len(SWSTEPS)))
     def mark(): return bytes(e.rd(pg.dlabels[MODEL] + i, 1) for i in range(2)).decode()
     def show(p_): h.ram_w32(EVQ + 0x68, p_.page); t.pg = p_; t.fire(3)
     assert R32(LMODE) == 0 and e.rd(STY, 1) == 0 and swstrs() == _swstr(SWSTEPS) and mark() == "  ", "default MPC3000"
-    W32(PSTORE, 2); W32(PSTORE + 4, 75); show(pg); assert e.rd(SWI, 1) == 6
+    W32(PSTORE, 2); W32(PSTORE + 4, 75); show(pg); assert e.rd(SWI, 1) == 25
     W32(PUSHLOG, 0); assert t.event(2, K_PARAMS) == 1 and pushes() == [(0, 2), (ps.page, 0)], pushes()
     show(ps); assert R32(RET) == pg.page
     e.wr(STY, 1, 1); t.fire(2)
@@ -916,7 +991,10 @@ if __name__ == '__main__':
     print("  ok PARAMS again -> back to the TC page on 71%; wheel past 71 stays 71; 63% -> OS 63 (1/16 +6 = MPC 62), 67% -> +8")
     # Note Repeat (the patched OS code) with the SP values: the same ticks as MPC3000
     for s_sp, s_mpc in ((63, 62), (67, 66), (54, 54), (71, 71)):
-        assert nr_run(1, 24, s_sp) == nr_run(1, 24, s_mpc) == ref_off(24, s_sp) and nr_run(2, 48, s_sp) == ref_off(48, s_sp)
+        assert nr_run(24, s_sp) == nr_run(24, s_mpc) == ref_off(24, s_sp)
+    assert [nr_run(48, s) for s in SWSTEPS_SP[:6]] == [0, 4, 8, 12, 16, 20] and [nr_run(24, s) for s in SWSTEPS_SP[:6]] == [0, 2, 4, 6, 8, 10]
+    assert e.rd(REC_FLAG, 2) == 0; bad = rec_all(SWSTEPS_SP[:6], True); assert not bad, bad[:8]
+    print("  ok recording in SP-1200 mode: the nearest even step, then the delay, as before")
     print("  ok Note Repeat in SP-1200 mode: 63/67 swing like MPC 62/66 (1/16 +6/+8, 1/8 +12/+16)")
     # SP-1200, TC OFF: recorded notes -> 24 PPQN grid (4 ticks); old notes untouched
     W32(PSTORE, 6); t.fire(2); assert R32(G) == SP_GRID and R32(OFF) == 0, (R32(G), R32(OFF))
@@ -944,16 +1022,27 @@ if __name__ == '__main__':
     # EDIT DO IT, SP-1200, TC OFF: every note of bars 2-3 on the 24 PPQN grid
     e.wr(SHI, 24, 1); t.fire(2)
     before = evs(); t.event(2, 0x2E); t.fire(1); after = evs()
-    want = sorted(((ref_snap(x[0], SP_GRID, 50) % 1536) if 384 <= x[0] < 1152 else x[0], x[1], x[2]) for x in before)
+    want = sorted(((ref_snap(x[0], SP_GRID, 50, True) % 1536) if 384 <= x[0] < 1152 else x[0], x[1], x[2]) for x in before)
     assert sorted(after) == want and all(x[0] % 4 == 0 for x in after if 384 <= x[0] < 1152), [(a_, b_) for a_, b_ in zip(sorted(after), want) if a_ != b_][:8]
     assert any(x[0] % 4 for x in before if 384 <= x[0] < 1152) and any(x[0] % 4 for x in after if x[0] < 384)
     print("  ok EDIT DO IT, SP-1200 TC OFF: bars 2-3 on the 24 PPQN grid, bars 1 and 4 untouched (%s)" % t.msg())
-    # back to MPC3000 (DO IT on SWING TYPE): 63 -> 62, TC OFF = untouched again, strings back
+    # back to MPC3000 (DO IT on SWING TYPE): 63 stays, TC OFF = untouched again, strings back
     W32(PSTORE, 2); W32(PSTORE + 4, 63); t.fire(2)
     t.event(2, K_PARAMS); show(ps); e.wr(STY, 0, 1); t.fire(2)
-    assert R32(LMODE) == 0 and R32(PSTORE + 4) == 62 and swstrs() == _swstr(SWSTEPS) and mark() == "  ", R32(PSTORE + 4)
+    assert R32(LMODE) == 0 and R32(PSTORE + 4) == 63 and e.rd(REC_FLAG, 2) == 0xFFFF and swstrs() == _swstr(SWSTEPS) and mark() == "  ", R32(PSTORE + 4)
     W32(PUSHLOG, 0); t.event(2, 0x2E); assert pushes() == [(0, 2), (pe.page, 0)], ("DO IT -> back to EDIT", pushes())
     W32(PSTORE, 6); show(pe); assert R32(G) == 1 and R32(OFF) == 0
     before = evs(); W32(BF, 1); W32(BT, 4); t.fire(1); t.event(2, 0x2E); t.fire(1); assert evs() == before, "MPC3000 TC OFF: untouched"
-    print("  ok MPC3000 again: OS 63 -> 62, SW strings / mark back; DO IT on SWING TYPE -> EDIT; TC OFF DO IT changes nothing")
+    print("  ok MPC3000 again: OS 63 kept, SW strings / mark back; DO IT on SWING TYPE -> EDIT; TC OFF DO IT changes nothing")
+    # every tick of a half bar, every setting: DO IT = the MPC3000's place, and the same as recording
+    W32(BF, 1); W32(BT, 1); e.wr(TRK, 1, 1); e.wr(SHI, 24, 1)
+    for tc, g in ((0, 48), (2, 24), (4, 12), (1, 32), (3, 16)):
+        for sw in (SWSTEPS if g in (48, 24) else (50, 66, 75)):
+            seq = testseq.make_seq(bars=2, evs=[(x, 1, 36, x + 1, 10) for x in range(97)])
+            for i in range(0, len(seq), 4): W32(P + i, struct.unpack_from('<I', seq, i)[0])
+            W32(PLAYPTR, P + EV_OFF); W32(PSTORE, tc); W32(PSTORE + 4, sw); t.fire(2); t.event(2, 0x2E); t.fire(1)
+            got = {e.rd(P + EV_OFF + 16 * k + 7, 1) - 1: R32(P + EV_OFF + 16 * k) for k in range(97)}
+            bad = [(x, got.get(x), ref_snap(x, g, sw)) for x in range(97) if got.get(x) != ref_snap(x, g, sw)]
+            assert not bad, (g, sw, bad[:8])
+    print("  ok DO IT, every tick, all 26 settings at 1/8 and 1/16 (and 1/32, triplets) = the MPC3000's place")
     print("OK: TC 3000 -> TC3000.WAV")
