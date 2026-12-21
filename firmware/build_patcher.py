@@ -4,12 +4,12 @@
 Usage: python build_patcher.py <factory mpc500.bin> <updated MPC500.bin> <older Open500 MPC500.bin>
 
 The page holds only Open500 data: the loader, written over an all-zero region of the OS, the 4-byte hook pointer and, in the standalone OS,
-the Version screen (build_standalone.py VERSION_EDITS).
+the Version screen and the pitching (build_standalone.py OS_EDITS).
 The OS CRC is recomputed in the page. The standalone OS (build_standalone.py) is longer than the
 factory file: the part after it (HUB + add-ons, Open500 code only) is appended by the page. Re-run this after any firmware change.
 """
 import hashlib, json, os, struct, sys, zlib
-from build_standalone import BIN_NAME, VERSION, VERSION_EDITS
+from build_standalone import BIN_NAME, VERSION, OS_EDITS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATCHER_JS = os.path.join(HERE, '..', 'docs', 'patcher.js')
@@ -128,7 +128,7 @@ def main():
                 blocks.append([i, i + 1])
     for a, b in blocks:
         assert set(factory[a:b]) <= {0} or a == HOOK_OFF or SIZE_OFF <= a < b <= SIZE_OFF + 4 \
-            or any(o <= a < b <= o + len(new) for o, old, new in VERSION_EDITS), 'patch would overwrite Akai data at %#x' % a
+            or any(o <= a < b <= o + len(new) for o, old, new in OS_EDITS), 'patch would overwrite Akai data at %#x' % a
 
     rebuilt = bytearray(factory) + append
     for a, b in blocks:

@@ -38,7 +38,7 @@
 <body>
 <div class="top">
   <div class="line">OPEN500 &middot; MPC500</div>
-  <div class="model">LA OS v3.5</div>
+  <div class="model">LA OS v3.6</div>
   <div class="book">Quick Start: Installation</div>
 </div>
 
@@ -59,19 +59,19 @@
   <li>Extract <span class="lcd">mpc500.bin</span> from <span class="lcd">mpc500_v131_00.zip</span>.</li>
   <li>Open <span class="lcd">Open500-LA-OS-Patcher.html</span> in a web browser.</li>
   <li>Drop <span class="lcd">mpc500.bin</span> onto the page. Only the original, unmodified file is accepted (514,732 bytes).</li>
-  <li>Status <em>Done</em>: click <strong>Save LA500v35.bin</strong> (792,720 bytes).</li>
+  <li>Status <em>Done</em>: click <strong>Save LA500v36.bin</strong> (792,720 bytes).</li>
 </ol>
 
 <h2>2. Install It (One Time)</h2>
 <ol>
   <li>Remove every other <span class="lcd">.bin</span> file from the card root, including <span class="lcd">mpc500.bin</span>.</li>
-  <li>Copy <span class="lcd">LA500v35.bin</span> to the card root, not into a folder.</li>
+  <li>Copy <span class="lcd">LA500v36.bin</span> to the card root, not into a folder.</li>
   <li>Hold <span class="key">SHIFT</span> and power on.</li>
   <li>The screen offers OS version 1.31: that is correct. Press <span class="key">REC</span>. Do not power off until it has finished.</li>
   <li>Power off, then on again.</li>
-  <li>Delete <span class="lcd">LA500v35.bin</span> from the card.</li>
+  <li>Delete <span class="lcd">LA500v36.bin</span> from the card.</li>
 </ol>
-<p>Check: <span class="key">MODE</span> + <span class="key">PAD 8</span> (OTHER), <em>Version</em> shows <span class="lcd">LA500 v3.5</span>.</p>
+<p>Check: <span class="key">MODE</span> + <span class="key">PAD 8</span> (OTHER), <em>Version</em> shows <span class="lcd">LA500 v3.6</span>.</p>
 <div class="note">The update rewrites the OS region only. The bootloader is not modified. Programs, sequences and samples on the card are not affected.</div>
 
 <h2>Updating from LA v3.1 or Older</h2>
@@ -98,7 +98,7 @@
 <h2>Troubleshooting</h2>
 <table>
   <tr><th>The patcher refuses the file</th><td>It is not the original Akai OS 1.31, or it is already patched. Extract <span class="lcd">mpc500.bin</span> from Akai's zip again.</td></tr>
-  <tr><th>The wrong OS is offered</th><td>More than one <span class="lcd">.bin</span> file in the card root. Keep only <span class="lcd">LA500v35.bin</span>.</td></tr>
+  <tr><th>The wrong OS is offered</th><td>More than one <span class="lcd">.bin</span> file in the card root. Keep only <span class="lcd">LA500v36.bin</span>.</td></tr>
   <tr><th>A tool misbehaves</th><td><span class="key">SHIFT</span> + <span class="key">ERASE/UNDO</span> installs the tools again: <span class="lcd">LA OS RELOADED</span>. Samples, programs and sequences stay.</td></tr>
   <tr><th>Error message</th><td>Power off and on.</td></tr>
   <tr><th><span class="lcd">NO FREE SLOT</span></th><td>Another Open500 add-on (WAV) was loaded, but the tool memory is full.</td></tr>
@@ -108,15 +108,16 @@
 <h2>Technical Specifications</h2>
 <table>
   <tr><th>Target</th><td>Akai MPC500, OS 1.31 (<span class="lcd">mpc500.bin</span>, 514,732 bytes)</td></tr>
-  <tr><th>Output</th><td><span class="lcd">LA500v35.bin</span>, 792,720 bytes; OS header at 0x10000, CRC-32 field at 0x10010</td></tr>
+  <tr><th>Output</th><td><span class="lcd">LA500v36.bin</span>, 792,720 bytes; OS header at 0x10000, CRC-32 field at 0x10010</td></tr>
   <tr><th>Input SHA-256</th><td><span class="lcd" style="font-size:8pt">7ba01305b1b2c89701e0d7c1d92973920a76c13d0232d9cbc579767332c2940d</span></td></tr>
-  <tr><th>Output SHA-256</th><td><span class="lcd" style="font-size:8pt">f5c0aed6d6c2d43605236196f87e2307b076f5739ea8aee88077872b376c4c80</span></td></tr>
+  <tr><th>Output SHA-256</th><td><span class="lcd" style="font-size:8pt">c461e2fe4abcc72e9b486ecc0e0c48c65aaee1875e468710a11bb562b247a49b</span></td></tr>
   <tr><th>Loader</th><td>1,295 bytes at 0x103EC, over an all-zero region; hook pointer, 4 bytes at 0x2B328</td></tr>
   <tr><th>Version screen</th><td>3 small data edits: 0x5D5BC, 0x720A1, 0x76EA2</td></tr>
+  <tr><th>Pitching</th><td>MPC60 style, no interpolation: one instruction in the voice loop, 0x7A634</td></tr>
   <tr><th>Appended</th><td>277,988 bytes from 0x7DAAC: the tools, and from 0xB8000 the Print FX effects, which run in flash</td></tr>
   <tr><th>Akai code distributed</th><td>None. The base image is supplied by the user; the page verifies the result by SHA-256.</td></tr>
-  <tr><th>Licence</th><td>GNU GPL v3; source at github.com/LA-2500/Open500-LA</td></tr>
+  <tr><th>Licence</th><td>GNU GPL v3; source at github.com/LA-2500/LA500</td></tr>
 </table>
-<p>Full reference: <span class="lcd">Open500-Manual-LA-OS-v3.5.pdf</span>.</p>
+<p>Full reference: <span class="lcd">Open500-Manual-LA-OS-v3.6.pdf</span>.</p>
 </body>
 </html>

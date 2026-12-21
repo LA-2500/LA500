@@ -1,4 +1,4 @@
-# LA500 (Open500) OS v3.5
+# LA500 (Open500) OS v3.6
 
 Operating system for the **Akai MPC500**: Standalone OS (Akai OS 1.31 modified with 13 tools built in), made on the [Open500](https://github.com/M45K/open500) platform. The tools start by themselves at every power-on; there are no WAV files to load. Replaced pages keep the original MPC500 page one entry away (ENTER DEFAULT). Flashing the factory OS removes LA OS completely; the bootloader is never modified.
 
@@ -6,11 +6,15 @@ Operating system for the **Akai MPC500**: Standalone OS (Akai OS 1.31 modified w
 
 | | |
 |---|---|
-| **[⬇ OS patcher (HTML)](../../releases/latest/download/Open500-LA-OS-Patcher.html)** | Makes `LA500v35.bin` from Akai OS 1.31, on your computer |
+| **[⬇ OS patcher (HTML)](../../releases/latest/download/Open500-LA-OS-Patcher.html)** | Makes `LA500v36.bin` from Akai OS 1.31, on your computer |
 | **[⬇ Quick Start (PDF)](../../releases/latest/download/Open500-LA-Quick-Start.pdf)** | Installation and technical specifications |
-| **[⬇ Manual (PDF)](../../releases/latest/download/Open500-Manual-LA-OS-v3.5.pdf)** | Full reference for every tool |
+| **[⬇ Manual (PDF)](../../releases/latest/download/Open500-Manual-LA-OS-v3.6.pdf)** | Full reference for every tool |
 
 The earlier version with WAV add-ons is [LA v3.1](../../releases/tag/v3.1).
+
+## New in v3.6
+
+**MPC60 pitching.** When a pad is tuned up or down, the MPC500 now steps from sample to sample like the MPC60, instead of smoothing between samples (interpolation). Tuned samples sound grittier and brighter. It is always on and applies to every tuned pad, also in existing projects. Pads at their original pitch sound the same as before.
 
 ## New in v3.5
 
@@ -31,11 +35,11 @@ The SP-1200 swing type is unchanged.
 
 ## Install
 
-1. **Make the OS file.** Open the OS patcher and drop Akai's unmodified `mpc500.bin` (OS 1.31, 514,732 bytes) onto it. Save `LA500v35.bin` (792,720 bytes).
+1. **Make the OS file.** Open the OS patcher and drop Akai's unmodified `mpc500.bin` (OS 1.31, 514,732 bytes) onto it. Save `LA500v36.bin` (792,720 bytes).
 2. **Copy it to the card root.** Remove every other `.bin` file from the card root first.
 3. **Flash.** Hold SHIFT and power on. The screen offers OS version 1.31, which is correct: press REC and wait until it has finished. Power off and on.
 
-Updating from v3.4: the same three steps, starting from the original Akai file. Remove `LA500v34.bin` from the card.
+Updating from v3.4 or v3.5: the same three steps, starting from the original Akai file. Remove the older `LA500v34.bin` or `LA500v35.bin` from the card.
 
 Updating from LA v3.1 or older: start from the original Akai file again, and delete the old add-on folder from the card. Projects saved with the add-on files still work; the files are ignored.
 

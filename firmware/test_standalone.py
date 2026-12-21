@@ -11,7 +11,7 @@ os.environ['OPEN500_FIRMWARE'] = LA
 import hub, validate
 from validate import Harness
 from mpcmod import EVQ, SCRATCH
-from build_standalone import FXROM_OFF, TEXT_OFF, VERSION_EDITS, VERSION_TEXT      # after hub: hub is the normal build here
+from build_standalone import FXROM_OFF, TEXT_OFF, OS_EDITS, VERSION_TEXT      # after hub: hub is the normal build here
 from tc3000 import NR_SITES
 MAIN = hub.SL_MAINPG; KEYS = 0x881C0640
 
@@ -42,10 +42,10 @@ b = open(STD, 'rb').read(); n = struct.unpack_from('<I', b, 0x1000C)[0]; t = byt
 assert n == len(t) and zlib.crc32(bytes(t)) & 0xffffffff == struct.unpack_from('<I', b, 0x10010)[0], 'header'
 pages = (len(b) - 0x10000 + 511) >> 9; assert pages <= 0x700 - 1, pages
 la = open(LA, 'rb').read(); d = [i for i in range(len(la)) if la[i] != b[i]]
-assert all(0x1000C <= i < 0x10014 or 0x103EC <= i < 0x10900 or any(o <= i < o + len(n) for o, _, n in VERSION_EDITS) for i in d), 'Akai code changed'
+assert all(0x1000C <= i < 0x10014 or 0x103EC <= i < 0x10900 or any(o <= i < o + len(n) for o, _, n in OS_EDITS) for i in d), 'Akai code changed'
 assert b[FXROM_OFF:].startswith(open(os.path.join(HERE, 'fxrom', 'fxrom.bin'), 'rb').read()), 'effects'
 assert b[TEXT_OFF:FXROM_OFF].rstrip(b'\0') == VERSION_TEXT.encode(), 'version text'
-print('file: header, CRC, size (%d pages) OK; Akai code untouched' % pages)
+print('file: header, CRC, size (%d pages) OK; Akai code untouched but for OS_EDITS' % pages)
 
 wavs = sorted(glob.glob(os.path.join(WAVS, '*.WAV')))
 def wavset(h):

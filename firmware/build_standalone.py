@@ -6,7 +6,7 @@ Usage: python build_standalone.py <current LA MPC500.bin (with the loader)> <out
 After the Akai image (file offset 0x7DAAC) comes a list of blocks laid out like sample blocks (+0 size, +4 name16,
 +0x18 frames, WAV data at +0x100; size 0 = end): the HUB first, then the add-ons. The loader takes the HUB from there
 at power-on and the HUB installs the add-ons from there: no WAVs to LOAD. Then the version text and, at 0xB8000, the
-Print FX effects (fxrom/fxrom.bin). Akai's own code changes in three places only (VERSION_EDITS). The header size and CRC cover the whole file.
+Print FX effects (fxrom/fxrom.bin). Akai's own code changes in four places only (OS_EDITS: Version screen, MPC60 pitching). The header size and CRC cover the whole file.
 The output contains Akai code: never commit or share it (share the patcher page made by build_patcher.py).
 """
 import os, struct, sys, tempfile, zlib
@@ -14,12 +14,15 @@ HERE = os.path.dirname(os.path.abspath(__file__)); SDK = os.path.join(HERE, '..'
 os.environ['OPEN500_STANDALONE'] = '1'; sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(SDK, 'examples'), SDK]
 import importlib, hub
-VERSION = '3.5'                                       # the one place for it: OTHER > Version, LA500v35.bin, the patcher page
+VERSION = '3.6'                                       # the one place for it: OTHER > Version, LA500v36.bin, the patcher page
 VERSION_TEXT, BIN_NAME = 'LA500 v' + VERSION, 'LA500v%s.bin' % VERSION.replace('.', '')
 FXROM_OFF, TEXT_OFF = 0xB8000, 0xB7FF0                # printfx.py calls the effects at this address; the text ends just before it
 # OTHER > Version: (file offset, Akai's bytes, ours): the text's address; the field, 5 -> 10 letters wide; its blank text, 9 -> 10
-VERSION_EDITS = [(0x5D5BC, struct.pack('<I', 0x88506DE4), struct.pack('<I', 0xA0000000 + TEXT_OFF)),
-                 (0x76EA2, b'\x54\x02', b'\xa4\x02'), (0x720A1, b'\0', b' ')]
+OS_EDITS = [(0x5D5BC, struct.pack('<I', 0x88506DE4), struct.pack('<I', 0xA0000000 + TEXT_OFF)),
+                 (0x76EA2, b'\x54\x02', b'\xa4\x02'), (0x720A1, b'\0', b' '),
+# MPC60 pitching: the voice loop (runs at 0xA5008B80) reads the current sample again instead of the next one, movs.w @r2+,y0 ->
+# movs.w @-r2,y0: no interpolation when a pad is tuned. Same change as in LA2500; test: test_pitch.py
+             (0x7A634, b'\xa8\xf6', b'\xa0\xf6')]
 OS_HDR, CRC_OFF, OLD_END, FILE_MAX = 0x10000, 0x10010, 0x7DAAC, 0xE0000     # bootloader: at most 0x700 pages of 512 bytes
 ADDONS = [('levels25', 'pg', '25LEVELS'), ('audio_track', 'pg', 'AUDTRACK'), ('master', 'pg', 'MASTER'), ('padfx', 'pg', 'PADFX'),
           ('printfx', 'pg', 'PRINTFX'), ('program', 'pg', 'PROGRAM'), ('s500_combo', 'host', 'S500'), ('seqedit', 'pg', 'SEQEDIT'),
@@ -60,8 +63,8 @@ def build(src, out):
     assert len(VERSION_TEXT) <= 10 and len(text) <= FXROM_OFF - TEXT_OFF
     b = b.ljust(TEXT_OFF, b'\0') + text.ljust(FXROM_OFF - TEXT_OFF, b'\0') + open(os.path.join(HERE, 'fxrom', 'fxrom.bin'), 'rb').read()
     b += bytes(-len(b) % 4)
-    for o, old, new in VERSION_EDITS:
-        assert b[o:o + len(old)] == old, 'Version screen: not OS 1.31 at %#x' % o
+    for o, old, new in OS_EDITS:
+        assert b[o:o + len(old)] == old, 'not OS 1.31 at %#x' % o
         b[o:o + len(new)] = new
     assert len(b) <= FILE_MAX, 'too big for the flash: %d' % len(b)
     struct.pack_into('<I', b, OS_HDR + 0xC, len(b) - OS_HDR); b[CRC_OFF:CRC_OFF + 4] = bytes(4)
